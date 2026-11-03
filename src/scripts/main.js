@@ -1,6 +1,5 @@
 document.addEventListener('DOMContentLoaded', function () {
   initHeroAnimation();
-  initRandomCaseStudyLink();
   initPortfolioWindows();
   Promise.all([
     loadProjectCards(),
@@ -12,15 +11,6 @@ document.addEventListener('DOMContentLoaded', function () {
     initLightbox();
   });
 });
-
-function initRandomCaseStudyLink() {
-  const link = document.querySelector('.toc-link--random');
-  if (!link) return;
-  const cases = ['/olympus', '/revel', '/good-song-club', '/cavnue'];
-  link.addEventListener('click', function () {
-    this.href = cases[Math.floor(Math.random() * cases.length)];
-  });
-}
 
 function initHeroAnimation() {
   const hero = document.querySelector('.hero-text');
@@ -294,6 +284,7 @@ async function loadWorkCases() {
     const cases = await res.json();
 
     cases.forEach((c) => {
+      if (c.hidden) return;
       const block = document.createElement('article');
       block.className = 'work-case';
       block.id = c.id;
@@ -717,12 +708,12 @@ function initPortfolioWindows() {
       linkUrl: 'job:revel',
     },
     {
-      title: 'Olympus AI Search',
-      icon: 'ph-sparkle',
-      src: 'src/img/windowImg/Window%20Img%20%2003.png',
+      title: 'Petro Sprawl',
+      icon: 'ph-globe-hemisphere-west',
+      src: 'src/img/video/petrosprawl-cover.mp4',
       width: 400,
-      imgHeight: 222,
-      linkUrl: '/olympus',
+      imgHeight: 225,
+      linkUrl: 'https://petrosprawl.fyi',
     },
     {
       title: 'Revel Passenger App',

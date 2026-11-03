@@ -1,5 +1,19 @@
 [
   {
+    "id": "petro-sprawl",
+    "name": "Petro Sprawl",
+    "url": "https://petrosprawl.fyi",
+    "year": "2026",
+    "skills": "React, TypeScript, MapLibre, deck.gl, Claude API, Product Design",
+    "description": "A live map of the world's oil and gas: tanker traffic through the chokepoints, measured pipeline flows with a cited source for every status, and where the fuel in your ZIP code comes from.",
+    "media": [
+      {
+        "type": "video",
+        "src": "src/img/video/petrosprawl.mp4"
+      }
+    ]
+  },
+  {
     "id": "chord-network",
     "name": "Chord Network",
     "url": "https://chord-network.vercel.app",

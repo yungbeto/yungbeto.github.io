@@ -58,6 +58,7 @@
   },
   {
     "id": "olympus",
+    "hidden": true,
     "company": "Olympus",
     "showJobLink": true,
     "role": "Staff Product Designer",
