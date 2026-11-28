@@ -4,8 +4,8 @@
   "description": "",
   "main": "script.js",
   "scripts": {
-    "build-css": "sass --no-source-map src/scss/styles.scss:dist/css/styles.css src/scss/illustration.scss:dist/css/illustration.css",
-    "watch-css": "sass --watch --no-source-map src/scss/styles.scss:dist/css/styles.css src/scss/illustration.scss:dist/css/illustration.css",
+    "build-css": "sass --no-source-map src/scss/styles.scss:dist/css/styles.css src/scss/illustration.scss:dist/css/illustration.css src/scss/home.scss:dist/css/home.css",
+    "watch-css": "sass --watch --no-source-map src/scss/styles.scss:dist/css/styles.css src/scss/illustration.scss:dist/css/illustration.css src/scss/home.scss:dist/css/home.css",
     "dev": "concurrently \"npm run watch-css\" \"live-server . --port=3000\""
   },
   "keywords": [],
@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
+    "live-server": "^1.2.2",
     "sass": "^1.105.1"
   }
 }
