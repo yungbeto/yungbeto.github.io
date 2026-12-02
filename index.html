@@ -837,6 +837,8 @@ uniform float uMagnet;              // 0 = no pointer, rises when it moves
 uniform float uWarp, uWave, uFlow, uPhase, uSmear, uSplit, uChroma, uSnow;
 uniform sampler2D uText;
 uniform float uTextAmt;
+uniform vec2 uOpen;                 // the set warming up: how far the raster has opened (1,1 = on)
+uniform float uBeam, uGain, uTint;  // the bright line, the overdriven picture, and colour arriving late
 
 // A smooth 2D flow field: low-frequency noise, warped once by itself so it folds
 // and curls like liquid rather than moving in rows.
@@ -850,7 +852,8 @@ vec2 flowAt(vec2 p, float t){
 float luma(vec3 c){ return dot(c, vec3(0.2125, 0.7154, 0.0721)); }
 
 void main(){
-  vec2 frag = gl_FragCoord.xy / uRes;
+  vec2 scr = gl_FragCoord.xy / uRes;
+  vec2 frag = (scr - 0.5) / uOpen + 0.5;       // squeezed to a line at switch-on, the whole screen after
   vec2 p = (frag - 0.5) * vec2(uRes.x / uRes.y, 1.0);
   float t = uTime;
 
@@ -930,15 +933,24 @@ void main(){
   col = mix(col, hue(hash(gl_FragCoord.xy + fract(t * 17.0) * 13.0)) * 0.9, step(1.0 - snow * 0.04, sn));
   col += (sn - 0.5) * 0.07 * snow;
 
-  // rounded CRT and vignette
-  vec2 c = frag * 2.0 - 1.0;
+  // switch-on: nothing outside the opening raster; inside, too bright and colourless until the tube settles
+  vec2 inside = step(abs(frag - 0.5), vec2(0.5));
+  col = mix(vec3(luma(col)) * vec3(0.88, 0.97, 1.12), col, uTint) * uGain * inside.x * inside.y;
+  if (uBeam > 0.001) {
+    vec2 bd = max(abs(scr - 0.5) - 0.5 * uOpen, 0.0) * uRes / min(uRes.x, uRes.y);   // distance from the raster
+    float bl = length(bd);
+    col += uBeam * (vec3(0.95, 1.0, 1.08) * exp(-bl / 0.0035) + vec3(0.2, 0.34, 0.6) * exp(-bl / 0.04));
+  }
+
+  // rounded CRT and vignette (these belong to the glass, so they hold still while the picture opens)
+  vec2 c = scr * 2.0 - 1.0;
   // the glass: corners rounded by the same radius in pixels on any screen shape, with a soft edge
   vec2 glassP = abs(c) * uRes * 0.5;
   float rad = 0.075 * min(uRes.x, uRes.y);
   float glassD = length(max(glassP - (uRes * 0.5 - rad), 0.0)) - rad;
   col *= 1.0 - smoothstep(-0.02 * min(uRes.x, uRes.y), 0.0, glassD);
   // the vignette: a gentle rounded falloff that stays off the middle and only dims toward the edges
-  float vig = pow(16.0 * frag.x * frag.y * (1.0 - frag.x) * (1.0 - frag.y), 0.22);
+  float vig = pow(16.0 * scr.x * scr.y * (1.0 - scr.x) * (1.0 - scr.y), 0.22);
   col *= mix(0.72, 1.0, vig);
   gl_FragColor = vec4(max(col, 0.0), 1.0);
 }`;
@@ -1041,7 +1053,7 @@ void main(){
         };
         sceneProg = link(SCENE, ['uRes', 'uTime', 'uBreath', 'uLive', 'uSource', 'uSat', 'uSeed', 'uBlurb', 'uBlurbAmt'], US);
         postProg = link(POST, ['uScene', 'uRes', 'uTime', 'uBreath', 'uGlitch', 'uGlitchY', 'uSag', 'uMotion', 'uEngage', 'uMouse', 'uMouseVel', 'uMagnet',
-          'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uSnow', 'uText', 'uTextAmt'], UP);
+          'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uSnow', 'uText', 'uTextAmt', 'uOpen', 'uBeam', 'uGain', 'uTint'], UP);
 
         const buf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -2245,6 +2257,24 @@ void main(){
           return s;
         };
 
+        // Switching on an old set: a moment of black, a dot that snaps into a bright line, the line springing
+        // open into an overdriven, colourless picture, then brightness settling as the colour comes in.
+        // With reduced motion the page just fades up, as before.
+        const POWER_FOR = 2.4;
+        let powerT = reduceMotion ? POWER_FOR : 0;
+        const power = t => {
+          if (t >= POWER_FOR) return { w: 1, h: 1, beam: 0, gain: 1, tint: 1 };
+          const ln = Math.max(0, t - 0.3), k = Math.max(0, t - 0.52);      // time since the dot, and since the line opens
+          const c = Math.min(1, Math.max(0, (t - 0.75) / 1.1));
+          return {
+            w: Math.max(0.004, 1 - Math.exp(-ln * 20)),
+            h: Math.max(0.003, 1 - Math.exp(-k * 9) * Math.cos(k * 10)),   // overshoots a little and settles
+            beam: Math.min(1, ln / 0.06) * Math.exp(-k * 9),
+            gain: (t < 0.3 ? 0 : 1) * (1 + 1.0 * Math.exp(-k * 3.6)),
+            tint: c * c * (3 - 2 * c),
+          };
+        };
+
         const frame = now => {
           // phones draw at 30 fps: the picture moves slowly, and a cooler GPU keeps the audio from crackling
           if (FRAME_MS && now - last < FRAME_MS - 2) { requestAnimationFrame(frame); return; }
@@ -2332,6 +2362,12 @@ void main(){
           gl.bindTexture(gl.TEXTURE_2D, textTex);
           gl.uniform1i(UP.uText, 1);
           gl.uniform1f(UP.uTextAmt, textAmt);
+          powerT = Math.min(POWER_FOR, powerT + Math.min(dt, 0.034));              // own clock: a slow first frame can't skip it
+          const pw = power(powerT);
+          gl.uniform2f(UP.uOpen, pw.w, pw.h);
+          gl.uniform1f(UP.uBeam, pw.beam);
+          gl.uniform1f(UP.uGain, pw.gain);
+          gl.uniform1f(UP.uTint, pw.tint);
           gl.uniform2f(UP.uRes, canvas.width, canvas.height);
           gl.uniform1f(UP.uTime, sceneTime);
           gl.uniform1f(UP.uBreath, b);
