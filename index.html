@@ -1303,7 +1303,15 @@ void main(){
         const sideHP = new Tone.Filter({ frequency: 250, type: 'highpass', rolloff: -12 });
         msSplit.mid.connect(msMerge.mid); msSplit.side.chain(sideHP, msMerge.side);
         tapeIn.chain(wowDelay, satDrive, sat, satOut, bloom, headLP, wowDelay2, lowCut, glue, dropout, msSplit);
-        msMerge.chain(master, fadeLP, limiter, Tone.getDestination());
+        // The limiter is too slow for the fastest peaks, which went over full scale and were chopped flat by
+        // the output: audible clicks. This leaves everything under 0.75 alone and rounds the rest off below 0.98.
+        // (A shaper's curve only covers -1..1, so the signal goes in at a third and the curve makes it up.)
+        const ceilIn = new Tone.Gain(1 / 3);
+        const ceiling = new Tone.WaveShaper(v => {
+          const x = v * 3, a = Math.abs(x), K = 0.75, R = 0.98 - K;
+          return a <= K ? x : Math.sign(x) * (K + R * Math.tanh((a - K) / R));
+        }, 8193);
+        msMerge.chain(master, fadeLP, limiter, ceilIn, ceiling, Tone.getDestination());
 
         // hiss lives on the tape itself, so it stays through dropouts
         const hiss = new Tone.Noise({ type: 'pink', volume: -44 }).start();
@@ -1607,7 +1615,7 @@ void main(){
         const arpTone = new Tone.Filter({ frequency: 4200, type: 'lowpass', rolloff: -12 });   // an octave above the chord, so let it shine
         const arpOut = new Tone.Gain(0.65);                 // peaks ~5 dB under the pads: present, not leading
         arp.chain(arpTone, arpOut, tapeIn);
-        const arpEcho = new Tone.FeedbackDelay({ delayTime: ARP_STEP * 1.5, feedback: 0.3, wet: 1 });   // dotted: echoes fall between notes
+        const arpEcho = new Tone.FeedbackDelay({ delayTime: ARP_STEP * 1.5, maxDelay: ARP_STEP * 1.5 + 0.05, feedback: 0.3, wet: 1 });   // dotted: echoes fall between notes
         const arpEchoOut = new Tone.Gain(0.3);
         arpOut.chain(arpEcho, new Tone.Filter({ frequency: 2800, type: 'lowpass' }), arpEchoOut, tapeIn);
         arpEchoOut.connect(reverb);
@@ -1616,8 +1624,10 @@ void main(){
         // swell every four breaths. The delay keeps running underneath, so it fades rather than cuts.
         const ARP_PP = ARP_STEP * 0.75;
         const arpPP = new Tone.PingPongDelay({ delayTime: ARP_PP, maxDelay: ARP_PP + 0.05, feedback: 0.45, wet: 1 });
-        const arpPPWobble = new Tone.LFO({ frequency: 0.23, min: -0.004, max: 0.004 }).start();
-        arpPPWobble.connect(arpPP.delayTime);                       // a little tape drift in the repeats
+        // a little tape drift in the repeats. An LFO takes over the parameter it drives (Tone zeroes the
+        // base value), so it swings around the delay time itself rather than around 0.
+        const arpPPWobble = new Tone.LFO({ frequency: 0.23, min: ARP_PP - 0.004, max: ARP_PP + 0.004 }).start();
+        arpPPWobble.connect(arpPP.delayTime);
         const arpPPMix = new Tone.Gain(0);
         const arpPPLfo = new Tone.LFO({ frequency: 1 / (4 * T), min: 0, max: 0.75, phase: 270 }).start();   // starts at 0
         arpPPLfo.connect(arpPPMix.gain);
@@ -2021,9 +2031,17 @@ void main(){
         // faded tape sound, and above 12 kHz the output measured 66 dB down — nothing audible lives
         // there. Half the sample rate is about a third of the CPU, which is what stops phones crackling.
         // Browsers that won't run a context at 24 kHz get the default rate.
+        // It has to be Tone's own AudioContext class (borrowed from the context Tone makes on load): Tone has
+        // no sampleRate option, and handed the browser's native AudioContext it fails to build in Firefox.
+        // That first context is then closed, or it would keep running, silent, beside the real one.
+        const firstCtx = Tone.getContext();
         let rawCtx = null;
-        try { rawCtx = new AudioContext({ latencyHint: 'playback', sampleRate: 24000 }); } catch (_) { rawCtx = null; }
+        try {
+          const ToneAudioContext = firstCtx.rawContext.constructor;
+          rawCtx = new ToneAudioContext({ latencyHint: 'playback', sampleRate: 24000 });
+        } catch (_) { rawCtx = null; }
         Tone.setContext(new Tone.Context(rawCtx ? { context: rawCtx, lookAhead: 0.2 } : { latencyHint: 'playback', lookAhead: 0.2 }));
+        firstCtx.rawContext.close().catch(() => {});
         const unlock = Tone.start();
         await Promise.all([unlock, seedReady]);
         try {
