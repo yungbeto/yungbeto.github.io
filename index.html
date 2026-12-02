@@ -753,6 +753,7 @@
       const gl = canvas.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'low-power' });
       const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
       const isSmall = Math.min(innerWidth, innerHeight) < 700;
+      const FRAME_MS = isSmall || matchMedia('(pointer: coarse)').matches ? 1000 / 30 : 0;
       const OSD_FONT = '"Analog Mono Plus", "Courier New", monospace';
 
       const VERT = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
@@ -1313,7 +1314,7 @@ void main(){
         // dry sound speaks first. Lows are cut before it so the tail stays clear, and a slow, deep
         // chorus on the return keeps it drifting. Everything that "sends to reverb" goes to reverbIn.
         const reverbIn = new Tone.Filter({ frequency: 220, type: 'highpass', rolloff: -12 });
-        const convolver = new Tone.Convolver(makeIR(raw, rng, T, 0.07, 0.7, 0.12));
+        const convolver = new Tone.Convolver(makeIR(raw, rng, 9, 0.07, 0.7, 0.12, 6.9 * 9 / T))   // the breath-long tail's slope, cut where it's ~40 dB down;
         const verbDrift = new Tone.Chorus({ frequency: 0.07, delayTime: 6, depth: 0.8, spread: 180, wet: 0.6 }).start();
         const verbReturn = new Tone.Gain(0.6);
         const verbWide = new Tone.StereoWidener(0.68);            // the space is wider than the instruments
@@ -1539,7 +1540,7 @@ void main(){
         // frozen pad: just before each change, the pads are let into a very long, dark reverb for a
         // couple of seconds; its tail goes on ringing under the new chord, like a memory of the old one
         const freezeGate = new Tone.Gain(0);
-        const freezeVerb = new Tone.Convolver(makeIR(raw, rng, 18, 0.05, 0.3, 0.04, 3.6));   // decays slowly: it hangs on
+        const freezeVerb = new Tone.Convolver(makeIR(raw, rng, 10, 0.05, 0.3, 0.04, 2.0));   // decays slowly: it hangs on
         const freezeOut = new Tone.Gain(0.9);
         padGain.connect(freezeGate);
         freezeGate.chain(freezeVerb, new Tone.Filter({ frequency: 1500, type: 'lowpass' }), freezeOut, tapeIn);
@@ -2016,7 +2017,13 @@ void main(){
         if (building) return;
         building = true;
         // context creation + Tone.start must happen synchronously in the gesture (iOS/Safari)
-        Tone.setContext(new Tone.Context({ latencyHint: 'playback', lookAhead: 0.2 }));
+        // The engine runs at 24 kHz, not 48: the mix is low-passed at 4.2 kHz (8 kHz at most) for the
+        // faded tape sound, and above 12 kHz the output measured 66 dB down — nothing audible lives
+        // there. Half the sample rate is about a third of the CPU, which is what stops phones crackling.
+        // Browsers that won't run a context at 24 kHz get the default rate.
+        let rawCtx = null;
+        try { rawCtx = new AudioContext({ latencyHint: 'playback', sampleRate: 24000 }); } catch (_) { rawCtx = null; }
+        Tone.setContext(new Tone.Context(rawCtx ? { context: rawCtx, lookAhead: 0.2 } : { latencyHint: 'playback', lookAhead: 0.2 }));
         const unlock = Tone.start();
         await Promise.all([unlock, seedReady]);
         try {
@@ -2221,6 +2228,8 @@ void main(){
         };
 
         const frame = now => {
+          // phones draw at 30 fps: the picture moves slowly, and a cooler GPU keeps the audio from crackling
+          if (FRAME_MS && now - last < FRAME_MS - 2) { requestAnimationFrame(frame); return; }
           resize();
           const wall = (now - t0) / 1000;
           const dt = Math.min(0.1, (now - last) / 1000);
@@ -2335,7 +2344,7 @@ void main(){
           gl.drawArrays(gl.TRIANGLES, 0, 3);
 
           last = now;
-          if (++frames > 30 && dt > 0.026) { if (++slowFrames > 20 && resScale > 0.35) { resScale *= 0.85; slowFrames = 0; } }
+          if (++frames > 30 && dt > (FRAME_MS ? 0.05 : 0.026)) { if (++slowFrames > 20 && resScale > 0.35) { resScale *= 0.85; slowFrames = 0; } }
           requestAnimationFrame(frame);
         };
         requestAnimationFrame(frame);
