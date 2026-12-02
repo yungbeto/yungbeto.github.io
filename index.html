@@ -119,14 +119,32 @@
       align-items: flex-start;
       gap: 14px;
       pointer-events: none;
-      opacity: 1;
-      transition: opacity 0.35s ease;
     }
 
-    /* after 7 s without input the buttons fade out slowly; any movement brings them straight back */
-    body.ui-idle .vcr-controls-dock {
+    /* The UI (MENU, WHAT IS THIS?) fades like the sound: in slowly after Play, out slowly after Stop
+       or 7 s without input; waking it from idle is quick. --ui-t is the current fade length. */
+    .vcr-controls-dock,
+    #about-btn {
+      opacity: 1;
+      visibility: visible;
+      transition: opacity var(--ui-t, 0.35s) ease, visibility 0s linear var(--ui-vd, 0s), transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+    }
+
+    body:not(.on) :is(.vcr-controls-dock, #about-btn) {
       opacity: 0;
-      transition: opacity 2.8s ease;
+      visibility: hidden;
+      --ui-t: 5s;
+      --ui-vd: 5s;
+    }
+
+    body.on.ui-intro :is(.vcr-controls-dock, #about-btn) {
+      --ui-t: 7s;
+      transition-timing-function: ease-in;
+    }
+
+    body.ui-idle :is(.vcr-controls-dock, #about-btn) {
+      opacity: 0;
+      --ui-t: 4s;
     }
 
     body.ui-idle .vcr-controls-dock * {
@@ -141,11 +159,6 @@
       order: 1;
       display: flex;
       gap: 12px;
-    }
-
-    /* the buttons and controls only appear while it's playing (after Play, until Stop) */
-    body:not(.on) .vcr-controls-dock {
-      display: none !important;
     }
 
     .vcr-controls-body {
@@ -247,7 +260,66 @@
       align-self: stretch;
     }
 
-    /* phones: the dock becomes a bottom sheet; its handle row holds MENU and WHAT IS THIS? */
+    /* MENU and WHAT IS THIS? are set like the on-screen PLAY/STOP: same face and size (16 dots of the
+       270-dot character raster), same left margin, white with the shader's red/blue fringe and glow,
+       no box. They sit as far from the bottom as PLAY sits from the top. */
+    :root {
+      --dot: calc(min(100vw, 100vh) / 270);
+    }
+
+    .vcr-controls-dock {
+      left: calc(24 * var(--dot));
+      bottom: calc(22 * var(--dot) + env(safe-area-inset-bottom, 0px));
+    }
+
+    .vcr-dock-bar {
+      gap: calc(24 * var(--dot));
+    }
+
+    .osd-btn {
+      height: auto;
+      padding: 0;
+      border: 0;
+      border-radius: 4px;
+      background: none;
+      box-shadow: none;
+      font-size: calc(16 * var(--dot));
+      line-height: 1.1;
+      letter-spacing: 0;
+      color: rgba(245, 245, 245, 0.82);
+      /* thicker, slightly soft strokes like the upscaled raster, the fringe, and a faint dark halo so it
+         still reads over the white bar */
+      -webkit-text-stroke: calc(0.55 * var(--dot)) currentColor;
+      text-shadow: 1.5px 0 rgba(255, 40, 40, 0.6), -1.5px 0 rgba(40, 110, 255, 0.6), 0 0 3px rgba(255, 255, 255, 0.25),
+        0 0 calc(3 * var(--dot)) rgba(6, 6, 16, 0.45);
+      filter: blur(0.35px);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .osd-btn:hover {
+      background: none;
+      color: #f5f5f5;
+    }
+
+    .osd-btn:focus-visible {
+      outline: 1px dashed rgba(255, 255, 255, 0.6);
+      outline-offset: 4px;
+    }
+
+    /* WHAT IS THIS? sits top right, mirroring PLAY/STOP at top left; it shows and fades with MENU */
+    #about-btn {
+      position: fixed;
+      z-index: 5;
+      top: calc(22 * var(--dot) + env(safe-area-inset-top, 0px));
+      right: calc(24 * var(--dot));
+    }
+
+    body.ui-idle #about-btn,
+    body:not(.on) #about-btn {
+      pointer-events: none;
+    }
+
+    /* phones: the dock becomes a bottom sheet; its handle row holds MENU */
     @media (max-width: 768px) {
       .vcr-controls-dock {
         left: 0;
@@ -258,7 +330,6 @@
         background: rgba(6, 6, 16, 0.92);
         border-top: 1px solid rgba(255, 255, 255, 0.15);
         transform: translateY(calc(100% - 52px));
-        transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.35s ease;
         max-height: 72vh;
       }
 
@@ -296,9 +367,7 @@
       }
 
       .vcr-dock-bar .vcr-btn {
-        height: 32px;
         align-self: center;
-        box-shadow: none;
       }
     }
 
@@ -308,7 +377,7 @@
       inset: 0;
       z-index: 20;
       overflow-y: auto;
-      background: #062bc4;
+      background: radial-gradient(ellipse at 50% 45%, #0a33d4 0%, #062bc4 55%, #04208f 100%) fixed;
       color: #fff;
       font-family: "Analog Mono Plus", "Courier New", monospace;
       text-transform: uppercase;
@@ -316,12 +385,18 @@
       line-height: 1.65;
       letter-spacing: 0.01em;
       text-shadow: 2px 2px 0 rgba(0, 0, 40, 0.55);
-      padding: var(--vcr-pad) var(--vcr-pad) calc(var(--vcr-pad) * 2);
+      padding: 0 calc(24 * var(--dot)) calc(var(--vcr-pad) * 2);
       -webkit-overflow-scrolling: touch;
+      transition: opacity 0.3s ease;
     }
 
     #about[hidden] {
       display: none;
+    }
+
+    /* the blue floods in around the title, which sits exactly where the button was */
+    #about:not(.is-open) {
+      opacity: 0;
     }
 
     #about,
@@ -334,12 +409,19 @@
       cursor: pointer;
     }
 
+    /* the title takes the WHAT IS THIS? button's exact place and look (top right), and the close
+       button takes PLAY/STOP's (top left); this row just holds their height */
+    /* it stays put while the text scrolls under it: a band of the same blue (the gradient is fixed to
+       the screen, so it lines up) that fades out at its lower edge */
     #about .about-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 16px;
-      margin-bottom: 2.2em;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      height: calc(22 * var(--dot) + 16 * var(--dot) * 1.1 + 18 * var(--dot) + env(safe-area-inset-top, 0px));
+      margin: 0 calc(-24 * var(--dot)) calc(-6 * var(--dot));
+      background: inherit;
+      -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+      mask-image: linear-gradient(to bottom, #000 72%, transparent);
     }
 
     #about h1 {
@@ -349,69 +431,128 @@
       letter-spacing: -0.02em;
     }
 
-    #about h2 {
+    /* like a VCR's menu screen: a narrow, centred column of big character-generator text,
+       justified, with headings set between dashed rules and numbered lists */
+    #about .about-body {
+      width: min(38ch, 100%);
+      margin: 0 auto;
+      font-size: clamp(14px, calc(8 * var(--dot)), 30px);
+      line-height: 1.45;
+      letter-spacing: 0;
+      text-align: justify;
+      hyphens: auto;
+      -webkit-hyphens: auto;
+      color: rgba(245, 245, 245, 0.92);
+      text-shadow: 1px 0 rgba(255, 40, 40, 0.45), -1px 0 rgba(40, 110, 255, 0.45), 0 0 3px rgba(255, 255, 255, 0.2);
+      filter: blur(0.3px);
+    }
+
+    #about h2,
+    #about .about-body::after {
+      display: flex;
+      align-items: center;
+      gap: 1ch;
       font: inherit;
-      margin: 2.2em 0 0.6em;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      margin: 1.6em 0 0.9em;
+    }
+
+    #about h2::before,
+    #about h2::after,
+    #about .about-body::after {
+      content: '--------------------------------------------------------------------------------';
+      flex: 1;
+      overflow: hidden;
+      letter-spacing: 0.08em;
     }
 
     #about h2::before {
-      content: '\25B6\00a0';
+      direction: rtl;
     }
 
-    #about p,
-    #about ul {
-      max-width: 46em;
+    /* and the same rule closes the page */
+    #about .about-body::after {
+      display: block;
+      margin-top: 1.6em;
     }
 
     #about p+p,
     #about ul+p {
-      margin-top: 0.9em;
+      margin-top: 0.8em;
     }
 
     #about p+ul {
-      margin-top: 0.3em;
+      margin-top: 0.5em;
     }
 
     #about ul {
       list-style: none;
       padding: 0;
+      counter-reset: item;
     }
 
     #about li {
-      padding-left: 1.4em;
-      text-indent: -1.4em;
+      counter-increment: item;
+      padding-left: 3ch;
+      text-indent: -3ch;
     }
 
     #about li::before {
-      content: '-\00a0\00a0';
+      content: counter(item) '.\00a0';
+      display: inline-block;
+      width: 3ch;
+      text-indent: 0;
+      text-align: left;
     }
 
+    #about li+li {
+      margin-top: 0.2em;
+    }
+
+    /* links: underlined; picked out in reverse, like a menu's selection bar, on hover or focus */
     #about a {
       color: inherit;
       text-decoration: underline;
-      text-underline-offset: 3px;
+      text-underline-offset: 0.18em;
       text-decoration-thickness: 1px;
+    }
+
+    #about a:hover,
+    #about a:focus-visible {
+      outline: none;
+      background: #f5f5f5;
+      color: #062bc4;
+      text-decoration: none;
+      text-shadow: none;
+      box-shadow: 0 0 0 0.12em #f5f5f5;
     }
 
     #about .dim {
       opacity: 0.72;
     }
 
-    #about-title {
-      font-size: clamp(22px, 3.4vw, 80px);
+    #about #about-title {
+      position: absolute;
+      top: calc(22 * var(--dot) + env(safe-area-inset-top, 0px));
+      right: calc(24 * var(--dot));
+      margin: 0;
+      white-space: nowrap;
+      font-size: calc(16 * var(--dot));
       line-height: 1.1;
-      letter-spacing: -0.02em;
-
+      letter-spacing: 0;
+      color: rgba(245, 245, 245, 0.82);
+      -webkit-text-stroke: calc(0.55 * var(--dot)) currentColor;
+      text-shadow: 1.5px 0 rgba(255, 40, 40, 0.6), -1.5px 0 rgba(40, 110, 255, 0.6), 0 0 3px rgba(255, 255, 255, 0.25),
+        0 0 calc(3 * var(--dot)) rgba(6, 6, 16, 0.45);
+      filter: blur(0.35px);
     }
 
-    #about-close {
-      background: none;
-      box-shadow: none;
-      flex: 0 0 auto;
-    }
-
-    #about-close:hover {
-      background: rgba(0, 0, 40, 0.3);
+    #about #about-close {
+      position: absolute;
+      top: calc(22 * var(--dot) + env(safe-area-inset-top, 0px));
+      left: calc(24 * var(--dot));
     }
 
     .sr-only {
@@ -480,22 +621,20 @@
       <button type="button" id="mute" class="vcr-btn" aria-pressed="false">MUTE</button>
     </div>
     <div class="vcr-dock-bar">
-      <button type="button" class="vcr-dock-toggle vcr-btn" aria-expanded="false"
+      <button type="button" class="vcr-dock-toggle vcr-btn osd-btn" aria-expanded="false"
         aria-controls="dock-body">MENU</button>
-      <button type="button" id="about-btn" class="vcr-btn" aria-haspopup="dialog" aria-controls="about">What is
-        this?</button>
     </div>
   </div>
+
+  <button type="button" id="about-btn" class="vcr-btn osd-btn" aria-haspopup="dialog" aria-controls="about">What is
+    this?</button>
 
   <div id="about" role="dialog" aria-modal="true" aria-labelledby="about-title" hidden>
     <div class="about-top">
       <h1 id="about-title">What is this?</h1>
-      <button type="button" id="about-close" class="vcr-btn">&#9664; Close</button>
+      <button type="button" id="about-close" class="vcr-btn osd-btn">&#9664; Close</button>
     </div>
-
-
-
-
+    <div class="about-body">
     <p>You're hearing audio generated in your browser as it plays. It's made of:</p>
     <ul>
       <li>Synthesizer pads.</li>
@@ -511,6 +650,7 @@
     <p>Typeface: Analog Mono Plus by Andrew Gleeson. Sound engine: <a href="https://tonejs.github.io/" target="_blank"
         rel="noopener">Tone.js</a>.</p>
     <p>Contact: <a href="mailto:hello@robysaavedra.com">hello@robysaavedra.com</a></p>
+    </div>
   </div>
 
   <script src="https://unpkg.com/tone@15.1.22/build/Tone.js"></script>
@@ -690,7 +830,7 @@ void main(){
       const POST = COMMON + `
 uniform sampler2D uScene;
 uniform vec2 uRes;
-uniform float uTime, uBreath, uGlitch, uSag, uMotion, uEngage;
+uniform float uTime, uBreath, uGlitch, uGlitchY, uSag, uMotion, uEngage;
 uniform vec2 uMouse, uMouseVel;     // smoothed pointer (0..1, y up) and its velocity per second
 uniform float uMagnet;              // 0 = no pointer, rises when it moves
 uniform float uWarp, uWave, uFlow, uPhase, uSmear, uSplit, uChroma, uSnow;
@@ -728,6 +868,10 @@ void main(){
   Dm += uMouseVel * vec2(aspect, 1.0) * fall * 0.03;
   D += Dm / vec2(aspect, 1.0) * uMotion;
   vec2 base = frag - D;
+  // tape dropout: a soft tracking band where the picture tears sideways in ragged steps
+  float band = exp(-pow((frag.y - uGlitchY) / 0.08, 2.0)) * uGlitch;
+  base.x += band * (hash(vec2(floor(frag.y * 70.0), floor(t * 24.0))) - 0.5) * 0.045;
+  base.x += uGlitch * 0.003 * sin(frag.y * 9.0 + t * 37.0);                 // and the whole frame jitters a hair
 
   // dispersion: each channel is smeared along the warp by a different amount, so wherever
   // the picture bends it splits into a soft rainbow (blue travels furthest, red least).
@@ -777,17 +921,24 @@ void main(){
     col = mix(col, ink * (0.45 + 0.55 * tx / max(amt, 1e-3)), clamp(amt + glow * 0.1, 0.0, 1.0) * uTextAmt);
   }
 
+  // a dropout also loses the colour for a moment, and the band fills with snow
+  col = mix(col, vec3(luma(col)) * (1.0 - 0.25 * band), uGlitch * 0.65);
   // snow: fine coloured speckle and a little luma grain (per pixel, never per line)
-  float snow = uSnow * uEngage;
+  float snow = uSnow * uEngage * (1.0 + uGlitch * 1.5 + band * 6.0);
   float sn = hash(gl_FragCoord.xy * 0.5 + fract(t * 24.13) * 91.0);
   col = mix(col, hue(hash(gl_FragCoord.xy + fract(t * 17.0) * 13.0)) * 0.9, step(1.0 - snow * 0.04, sn));
   col += (sn - 0.5) * 0.07 * snow;
 
   // rounded CRT and vignette
   vec2 c = frag * 2.0 - 1.0;
-  vec2 q = abs(c) - vec2(0.94, 0.92);
-  col *= smoothstep(1.0, 0.0, length(max(q, 0.0)) / 0.07);
-  col *= mix(0.55, 1.0, smoothstep(1.6, 0.35, length(c * vec2(0.85, 1.0))));
+  // the glass: corners rounded by the same radius in pixels on any screen shape, with a soft edge
+  vec2 glassP = abs(c) * uRes * 0.5;
+  float rad = 0.075 * min(uRes.x, uRes.y);
+  float glassD = length(max(glassP - (uRes * 0.5 - rad), 0.0)) - rad;
+  col *= 1.0 - smoothstep(-0.02 * min(uRes.x, uRes.y), 0.0, glassD);
+  // the vignette: a gentle rounded falloff that stays off the middle and only dims toward the edges
+  float vig = pow(16.0 * frag.x * frag.y * (1.0 - frag.x) * (1.0 - frag.y), 0.22);
+  col *= mix(0.72, 1.0, vig);
   gl_FragColor = vec4(max(col, 0.0), 1.0);
 }`;
 
@@ -888,7 +1039,7 @@ void main(){
           return p;
         };
         sceneProg = link(SCENE, ['uRes', 'uTime', 'uBreath', 'uLive', 'uSource', 'uSat', 'uSeed', 'uBlurb', 'uBlurbAmt'], US);
-        postProg = link(POST, ['uScene', 'uRes', 'uTime', 'uBreath', 'uGlitch', 'uSag', 'uMotion', 'uEngage', 'uMouse', 'uMouseVel', 'uMagnet',
+        postProg = link(POST, ['uScene', 'uRes', 'uTime', 'uBreath', 'uGlitch', 'uGlitchY', 'uSag', 'uMotion', 'uEngage', 'uMouse', 'uMouseVel', 'uMagnet',
           'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uSnow', 'uText', 'uTextAmt'], UP);
 
         const buf = gl.createBuffer();
@@ -986,6 +1137,11 @@ void main(){
         vi9: { bass: 45, notes: [55, 60, 64, 67, 71] }, // Am9
         bVI: { bass: 44, notes: [55, 60, 63, 67, 70] }, // Abmaj9
         bVII: { bass: 46, notes: [55, 60, 62, 65, 67] }, // Bb6/9
+        // Boards of Canada colours: open, unresolved, no thirds to settle the mood
+        Imaj7no3: { bass: 36, notes: [55, 59, 62, 67, 72] }, // Cmaj7(no3) — G B D G C
+        Isus2: { bass: 36, notes: [55, 60, 62, 67, 74] }, // Csus2
+        ii11: { bass: 38, notes: [57, 60, 62, 65, 67] }, // Dm11
+        IVsus2: { bass: 41, notes: [55, 60, 65, 67, 72] }, // Fsus2
       };
       // Where the harmony sits: an octave below the voicings above, so pads, rompler, arp and glass
       // live in the mid-range. The bass (sub) stays put — an octave lower would be below hearing.
@@ -999,6 +1155,9 @@ void main(){
         ['vi9', 'bVI', 'bVII', 'I'],                                    // cinematic rise: ♭VI → ♭VII → I
         ['vi9', 'IV#11', 'I', 'V13sus'],                                // cinematic minor: i–VI–III–VII
         ['I', 'II/I', 'IV#11', 'iv9'],                                  // lydian float, then the minor iv shadow
+        ['Imaj7no3', 'iv9', 'Imaj7no3', 'iv9'],                         // BoC: home and its minor iv, back and forth
+        ['Isus2', 'ii11', 'IVsus2', 'Imaj7no3'],                        // BoC: suspended, never quite landing
+        ['vi9', 'IVsus2', 'Isus2', 'iv6'],                              // BoC: wistful, ends on the minor plagal
       ].map(p => p.map(n => ({ bass: CH[n].bass, notes: CH[n].notes.map(m => m + REGISTER) })));
 
       function makeCrackle(ctx, rng, seconds = 9) {
@@ -1025,7 +1184,7 @@ void main(){
 
       // Reverb impulse: stereo noise with an exponential tail that also gets darker as it decays.
       // Built synchronously (Tone.Reverb's offline render can stall and never resolve).
-      function makeIR(ctx, rng, seconds, preDelay = 0.03, brightStart = 0.85, brightEnd = 0.08) {
+      function makeIR(ctx, rng, seconds, preDelay = 0.03, brightStart = 0.85, brightEnd = 0.08, decay = 6.9) {
         const sr = ctx.sampleRate, len = Math.floor(sr * (seconds + preDelay));
         const buf = ctx.createBuffer(2, len, sr);
         const pre = Math.floor(preDelay * sr);
@@ -1037,7 +1196,7 @@ void main(){
             const a = brightStart + (brightEnd - brightStart) * x;   // one-pole coefficient: bright → dark
             lp += a * ((rng() * 2 - 1) - lp);
             const fadeIn = Math.min(1, (i - pre) / (0.015 * sr));
-            d[i] = lp * Math.exp(-6.9 * x) * fadeIn;                 // ~60 dB down at the end
+            d[i] = lp * Math.exp(-decay * x) * fadeIn;               // decay 6.9 ≈ 60 dB down at the end
           }
         }
         return new Tone.ToneAudioBuffer(buf);
@@ -1108,6 +1267,21 @@ void main(){
         wow.connect(wowDepth); flutter.connect(flutterDepth);
         base.connect(wowDelay.delayTime); wowDepth.connect(wowDelay.delayTime); flutterDepth.connect(wowDelay.delayTime);
 
+        // a second tape generation: another, slower wobble with its own phase, so the two interfere
+        // like a dub of a dub rather than one heavier layer of wear
+        const wowDelay2 = new Tone.Delay({ delayTime: 0, maxDelay: 0.03 });
+        const base2 = new Tone.Signal(0.008);
+        const wow2 = new Tone.LFO({ frequency: 0.29, min: -1, max: 1, phase: 140 }).start();
+        const wow2Wander = new Tone.LFO({ frequency: 0.041, min: 0.19, max: 0.41 }).start();
+        const flutter2 = new Tone.LFO({ frequency: 9.3, min: -1, max: 1 }).start();
+        const wow2Depth = new Tone.Gain(0.001), flutter2Depth = new Tone.Gain(0.00003);
+        wow2Wander.connect(wow2.frequency);
+        wow2.connect(wow2Depth); flutter2.connect(flutter2Depth);
+        base2.connect(wowDelay2.delayTime); wow2Depth.connect(wowDelay2.delayTime); flutter2Depth.connect(wowDelay2.delayTime);
+        // the motor catching up: on each chord change the tape briefly runs slow and glides back to pitch
+        const dipSig = new Tone.Signal(0);
+        dipSig.connect(wowDelay.delayTime);
+
         const satDrive = new Tone.Gain(1.25);
         const sat = new Tone.WaveShaper(x => Math.tanh(x * 1.5) / Math.tanh(1.5), 4096);
         sat.oversample = '2x';
@@ -1123,7 +1297,12 @@ void main(){
         // 12 dB/oct roll-off on the whole mix, hiss included, after the head filter
         const MAIN_LP = 4200;
         const fadeLP = new Tone.Filter({ frequency: MAIN_LP, type: 'lowpass', rolloff: -12, Q: 0.5 });
-        tapeIn.chain(wowDelay, satDrive, sat, satOut, bloom, headLP, lowCut, glue, dropout, master, fadeLP, limiter, Tone.getDestination());
+        // below ~250 Hz everything is folded to mono, like a record; only the top keeps its width
+        const msSplit = new Tone.MidSideSplit(), msMerge = new Tone.MidSideMerge();
+        const sideHP = new Tone.Filter({ frequency: 250, type: 'highpass', rolloff: -12 });
+        msSplit.mid.connect(msMerge.mid); msSplit.side.chain(sideHP, msMerge.side);
+        tapeIn.chain(wowDelay, satDrive, sat, satOut, bloom, headLP, wowDelay2, lowCut, glue, dropout, msSplit);
+        msMerge.chain(master, fadeLP, limiter, Tone.getDestination());
 
         // hiss lives on the tape itself, so it stays through dropouts
         const hiss = new Tone.Noise({ type: 'pink', volume: -44 }).start();
@@ -1137,7 +1316,8 @@ void main(){
         const convolver = new Tone.Convolver(makeIR(raw, rng, T, 0.07, 0.7, 0.12));
         const verbDrift = new Tone.Chorus({ frequency: 0.07, delayTime: 6, depth: 0.8, spread: 180, wet: 0.6 }).start();
         const verbReturn = new Tone.Gain(0.6);
-        reverbIn.chain(convolver, verbDrift, verbReturn, tapeIn);
+        const verbWide = new Tone.StereoWidener(0.68);            // the space is wider than the instruments
+        reverbIn.chain(convolver, verbDrift, verbWide, verbReturn, tapeIn);
         const reverb = reverbIn;
 
         // shimmer: a faint octave-up copy of the pads that only ever enters the reverb (no loop back),
@@ -1171,12 +1351,12 @@ void main(){
         const padA = new Tone.PolySynth(Tone.Synth, {
           maxPolyphony: 24, volume: -17,
           oscillator: { type: 'fatsawtooth', count: 3, spread: 16 },
-          envelope: { attack: 4.5, decay: 3, sustain: 0.75, release: 9, attackCurve: 'sine', releaseCurve: 'exponential' },
+          envelope: { attack: 5.5, decay: 3, sustain: 0.75, release: 9, attackCurve: 'sine', releaseCurve: 'exponential' },
         }).connect(padFilter);
         const padB = new Tone.PolySynth(Tone.Synth, {
           maxPolyphony: 24, volume: -19,
           oscillator: { type: 'fattriangle', count: 2, spread: 9 },
-          envelope: { attack: 6, decay: 2, sustain: 0.8, release: 10, attackCurve: 'sine' },
+          envelope: { attack: 7, decay: 2, sustain: 0.8, release: 10, attackCurve: 'sine' },
         }).connect(padFilter);
 
         /* --- rompler: recorded instruments stretched across the keyboard ---
@@ -1203,6 +1383,18 @@ void main(){
               dst[i] = src[head + i] * Math.sin(a) + src[head + n + i] * Math.cos(a);
             }
           }
+          // stored like an early-90s sampler: 12-bit, ~22 kHz (sample-and-hold), before it's pitched
+          const hold = sr / 22050;
+          for (let c = 0; c < out.numberOfChannels; c++) {
+            const d = out.getChannelData(c);
+            let peak = 1e-6;
+            for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i]));
+            let acc = hold, v = 0;
+            for (let i = 0; i < n; i++) {
+              if ((acc += 1) >= hold) { acc -= hold; v = Math.round((d[i] / peak) * 2047) / 2047 * peak; }
+              d[i] = v;
+            }
+          }
           const tb = new Tone.ToneAudioBuffer(out);
           loops.set(clip.id, tb);
           return tb;
@@ -1214,12 +1406,12 @@ void main(){
           if (!zones.length) return false;
           const near = zones.filter(z => Math.abs(z.shift) <= Math.abs(zones[0].shift) + 1);
           const { c, shift } = near[Math.floor(Math.random() * near.length)];
-          const rate = Math.pow(2, shift / 12 + (Math.random() - 0.5) * 10 / 1200);   // ±5 cents of drift between voices
+          const rate = 2 ** (shift / 12) * cts(drift(time) + skew());                 // the tape's drift, plus each voice's own lean
           const s = new Tone.ToneBufferSource({ url: loopOf(c), loop: true, playbackRate: rate });
           const g = new Tone.Gain(0), pan = new Tone.Panner((Math.random() - 0.5) * 1.2);
           s.chain(g, pan, romplerIn);
           g.gain.setValueAtTime(0, time);
-          g.gain.setTargetAtTime(vel, time, 1.6);                // slow swell, like a string pad
+          g.gain.setTargetAtTime(vel, time, 2.4);                // slow swell, like a string pad
           g.gain.setTargetAtTime(0, time + hold, 2.2);           // and a long release
           s.onended = () => { s.dispose(); g.dispose(); pan.dispose(); };
           s.start(time, Math.random() * s.buffer.duration);
@@ -1249,8 +1441,8 @@ void main(){
         const glass = new Tone.FMSynth({
           volume: -27, harmonicity: 3.01, modulationIndex: 1.6,
           oscillator: { type: 'sine' }, modulation: { type: 'sine' },
-          envelope: { attack: 0.01, decay: 2.4, sustain: 0, release: 3 },
-          modulationEnvelope: { attack: 0.01, decay: 0.6, sustain: 0, release: 0.6 },
+          envelope: { attack: 0.06, decay: 2.4, sustain: 0, release: 3 },
+          modulationEnvelope: { attack: 0.05, decay: 0.6, sustain: 0, release: 0.6 },
         });
         const glassDelay = new Tone.FeedbackDelay({ delayTime: 0.93, feedback: 0.42, wet: 0.4 });
         glass.chain(new Tone.Filter(3200, 'lowpass'), glassDelay);
@@ -1281,6 +1473,13 @@ void main(){
         /* --- sequencing --- */
         const transport = Tone.getTransport();
         const hz = m => Tone.Frequency(m + key, 'midi').toFrequency();
+        // Tuning, BoC-style: the whole tape wanders a few cents flat and back over the better part of
+        // a minute, and every voice leans its own way within that, so chords beat gently instead of locking.
+        const cts = c => 2 ** (c / 1200);
+        const dph = rng() * 6.283, dph2 = rng() * 6.283;
+        const drift = (t = Tone.now()) => -8 + 5 * Math.sin(6.283 * t / 41 + dph) + 2.5 * Math.sin(6.283 * t / 97 + dph2);
+        const skew = () => (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 7);
+        const hzc = (m, c = 0) => hz(m) * cts(c);
         const filterCurve = curve(b => 520 * Math.pow(3000 / 520, b));   // the audible pulse: opens on the inhale
         const padCurve = curve(b => 0.62 + 0.38 * b);
         const windCurve = curve(b => 0.05 + 0.14 * b);   // air swells with the inhale
@@ -1288,15 +1487,70 @@ void main(){
 
         // progression state: one progression from the seed, then a different one each time it ends
         let cycle = 0, progIdx = Math.floor(rng() * PROGRESSIONS.length), step = 0;
-        let chord = PROGRESSIONS[progIdx][0];
+        let chord = PROGRESSIONS[progIdx][0], nextProg = null;
+        const pickProg = () => {
+          const others = PROGRESSIONS.map((_, i) => i).filter(i => i !== progIdx);
+          return others[Math.floor(Math.random() * others.length)];
+        };
         const nextChord = () => {
           if (++step >= PROGRESSIONS[progIdx].length) {
             step = 0;
-            const others = PROGRESSIONS.map((_, i) => i).filter(i => i !== progIdx);
-            progIdx = others[Math.floor(Math.random() * others.length)];
+            progIdx = nextProg ?? pickProg();
+            nextProg = null;
           }
           chord = PROGRESSIONS[progIdx][step];
         };
+        // the chord after this one (decided now, so the swell into it can start early)
+        const upcoming = () => {
+          if (step + 1 < PROGRESSIONS[progIdx].length) return PROGRESSIONS[progIdx][step + 1];
+          if (nextProg === null) nextProg = pickProg();
+          return PROGRESSIONS[nextProg][0];
+        };
+        // the motor catching up: the delay line stretches fast then slows to a stop (pitch dips ~20
+        // cents and glides back over ~1.6 s), then it eases back over 22 s, far too slowly to hear
+        const tapeDip = time => {
+          const D = 0.0092 * (0.4 + 1.2 * ctl.movement), N = 32;
+          const shape = Array.from({ length: N }, (_, i) => D * (1 - (1 - i / (N - 1)) ** 2));
+          try {
+            dipSig.setValueCurveAtTime(shape, time, 1.6);
+            dipSig.linearRampToValueAtTime(0, time + 1.6 + 22);
+          } catch (_) { /* overlapping automation: skip this one */ }
+        };
+
+        // reverse swell: a soft hit of the NEXT chord through a reversed reverb, timed so the
+        // backwards tail rises and cuts off just as that chord arrives — the inhale before a change
+        const SWELL = 3;
+        const swellIR = makeIR(raw, rng, SWELL, 0, 0.9, 0.25);
+        for (let c = 0; c < 2; c++) swellIR.get().getChannelData(c).reverse();
+        const swellVerb = new Tone.Convolver(swellIR);
+        const swellSynth = new Tone.PolySynth(Tone.Synth, {
+          maxPolyphony: 8, volume: -14, oscillator: { type: 'triangle' },
+          envelope: { attack: 0.005, decay: 0.5, sustain: 0, release: 0.3 },
+        });
+        const swellOut = new Tone.Gain(1.45);
+        swellSynth.chain(swellVerb, new Tone.Filter({ frequency: 2600, type: 'lowpass' }), swellOut, tapeIn);
+        swellOut.connect(new Tone.Gain(0.4).connect(reverb));
+        const swellInto = (at, next) => {
+          const t = at - SWELL;
+          if (t < Tone.now() + 0.05) return;
+          swellSynth.triggerAttackRelease(next.notes.slice(1, 5).map(n => hzc(n + 12, drift(at) + skew() * 0.5)), 0.2, t, 0.7);
+        };
+
+        // frozen pad: just before each change, the pads are let into a very long, dark reverb for a
+        // couple of seconds; its tail goes on ringing under the new chord, like a memory of the old one
+        const freezeGate = new Tone.Gain(0);
+        const freezeVerb = new Tone.Convolver(makeIR(raw, rng, 18, 0.05, 0.3, 0.04, 3.6));   // decays slowly: it hangs on
+        const freezeOut = new Tone.Gain(0.9);
+        padGain.connect(freezeGate);
+        freezeGate.chain(freezeVerb, new Tone.Filter({ frequency: 1500, type: 'lowpass' }), freezeOut, tapeIn);
+        const freezeBefore = at => {
+          const g = freezeGate.gain;
+          g.setValueAtTime(0, at - 2.6);
+          g.linearRampToValueAtTime(1, at - 2.0);
+          g.setValueAtTime(1, at - 1.0);
+          g.linearRampToValueAtTime(0, at - 0.4);
+        };
+
         // One breath. `from` > 0 only for the first one, when sound joins a breath already under way.
         const onCycle = (time, from = 0) => {
           const len = T - from;
@@ -1309,21 +1563,25 @@ void main(){
           waterGain.gain.setValueCurveAtTime(c(waterCurve, b => 1.0 - 0.25 * b), time, len);
 
           if (cycle % 2 === 0) {
-            if (cycle > 0) nextChord();
+            if (cycle > 0) { nextChord(); tapeDip(time); }
             const hold = T * 2 - 2.5 - from;
             const det = (Math.random() - 0.5) * 14;
             padA.set({ detune: det }); padB.set({ detune: -det * 0.5 });
             retuneGrains(cycle > 0);
-            padA.triggerAttackRelease(chord.notes.map(hz), hold, time, 0.8);
-            padB.triggerAttackRelease(chord.notes.slice(1, 4).map(n => hz(n + 12)), hold, time + 0.8, 0.5);
-            sub.triggerAttackRelease(hz(chord.bass), hold, time, 0.9);
+            const d = drift(time);
+            padA.triggerAttackRelease(chord.notes.map(n => hzc(n, d + skew())), hold, time, 0.8);
+            padB.triggerAttackRelease(chord.notes.slice(1, 4).map(n => hzc(n + 12, d + skew())), hold, time + 0.8, 0.5);
+            sub.triggerAttackRelease(hzc(chord.bass, d), hold, time, 0.9);
             playRompler(chord.notes.map(n => n + key), time + 0.4, hold);
+            const nextAt = time + T * 2 - from;                     // the next change: swell into it, freeze this one
+            swellInto(nextAt, upcoming());
+            freezeBefore(nextAt);
           }
 
           // a note or two falling on the exhale, not every time
           if (cycle > 0 && Math.random() < 0.25) {                  // rarer now the arp is there
             const ex = time + T * (IN + HOLD) + 0.3;
-            const pick = () => hz(chord.notes[Math.floor(Math.random() * chord.notes.length)] + 12);
+            const pick = () => hzc(chord.notes[Math.floor(Math.random() * chord.notes.length)] + 12, drift(ex) + skew() * 0.5);
             glass.triggerAttackRelease(pick(), 1.5, ex, 0.4 + Math.random() * 0.3);
             if (Math.random() < 0.35) glass.triggerAttackRelease(pick(), 1.5, ex + 1.8 + Math.random(), 0.3);
           }
@@ -1341,17 +1599,29 @@ void main(){
         const arp = new Tone.PolySynth(Tone.MonoSynth, {
           maxPolyphony: 8, volume: -12,
           oscillator: { type: 'triangle' },
-          envelope: { attack: 0.004, decay: 1.8, sustain: 0, release: 1.8 },
+          envelope: { attack: 0.025, decay: 1.8, sustain: 0, release: 1.8 },
           filter: { type: 'lowpass', Q: 1.2, rolloff: -12 },
-          filterEnvelope: { attack: 0.003, decay: 0.45, sustain: 0.08, release: 1, baseFrequency: 280, octaves: 3.6 },
+          filterEnvelope: { attack: 0.05, decay: 0.45, sustain: 0.08, release: 1, baseFrequency: 480, octaves: 3.4 },
         });
-        const arpTone = new Tone.Filter({ frequency: 2800, type: 'lowpass', rolloff: -12 });
+        const arpTone = new Tone.Filter({ frequency: 4200, type: 'lowpass', rolloff: -12 });   // an octave above the chord, so let it shine
         const arpOut = new Tone.Gain(0.65);                 // peaks ~5 dB under the pads: present, not leading
         arp.chain(arpTone, arpOut, tapeIn);
         const arpEcho = new Tone.FeedbackDelay({ delayTime: ARP_STEP * 1.5, feedback: 0.3, wet: 1 });   // dotted: echoes fall between notes
         const arpEchoOut = new Tone.Gain(0.3);
-        arpOut.chain(arpEcho, new Tone.Filter({ frequency: 2000, type: 'lowpass' }), arpEchoOut, tapeIn);
+        arpOut.chain(arpEcho, new Tone.Filter({ frequency: 2800, type: 'lowpass' }), arpEchoOut, tapeIn);
         arpEchoOut.connect(reverb);
+        // a second, more present stereo delay (a dotted ¾ step, so repeats lilt between the notes) whose
+        // mix is ridden by a slow sine: silent, easing up over half a minute, easing back away. One
+        // swell every four breaths. The delay keeps running underneath, so it fades rather than cuts.
+        const ARP_PP = ARP_STEP * 0.75;
+        const arpPP = new Tone.PingPongDelay({ delayTime: ARP_PP, maxDelay: ARP_PP + 0.05, feedback: 0.45, wet: 1 });
+        const arpPPWobble = new Tone.LFO({ frequency: 0.23, min: -0.004, max: 0.004 }).start();
+        arpPPWobble.connect(arpPP.delayTime);                       // a little tape drift in the repeats
+        const arpPPMix = new Tone.Gain(0);
+        const arpPPLfo = new Tone.LFO({ frequency: 1 / (4 * T), min: 0, max: 0.75, phase: 270 }).start();   // starts at 0
+        arpPPLfo.connect(arpPPMix.gain);
+        arpOut.chain(arpPP, new Tone.Filter({ frequency: 320, type: 'highpass' }), new Tone.Filter({ frequency: 3000, type: 'lowpass' }), arpPPMix, tapeIn);
+        arpPPMix.connect(new Tone.Gain(0.5).connect(reverb));
         arpOut.connect(new Tone.Gain(0.6).connect(reverb));
         const ARP_PATTERNS = [[0, 1, 2, 3, 4, 3, 2, 1], [0, 2, 1, 3, 2, 4, 3, 1]];
         let arpN = 0;
@@ -1364,8 +1634,72 @@ void main(){
           const idx = ARP_PATTERNS[bar % 2][n % 8] % notes.length;
           const br = breath(ARP_FROM + n * ARP_STEP);
           const vel = 0.35 + 0.45 * br;
-          arp.triggerAttackRelease(hz(notes[idx] + 12), 1.8, time + Math.random() * 0.04, vel);
+          arp.triggerAttackRelease(hzc(notes[idx] + 24, drift(time) + (Math.random() - 0.5) * 8), 1.8, time + Math.random() * 0.04, vel);
         }, ARP_STEP, ARP_FROM);
+
+        /* --- a distant melody: every minute or two, a lone 3–5 note phrase in a hollow, wobbly
+         * tone drifts past, far back in the reverb, out of tune with itself --- */
+        const mel = new Tone.Synth({
+          volume: -20, oscillator: { type: 'square' },
+          envelope: { attack: 0.18, decay: 0.4, sustain: 0.7, release: 1.6, attackCurve: 'sine' },
+        });
+        const melVib = new Tone.LFO({ frequency: 0.7, min: -16, max: 16 }).start();
+        melVib.connect(mel.detune);
+        const melOut = new Tone.Gain(0.5);
+        mel.chain(new Tone.Filter({ frequency: 1100, type: 'lowpass', rolloff: -24 }), new Tone.Filter(300, 'highpass'), melOut);
+        melOut.connect(new Tone.Gain(0.35).connect(tapeIn));
+        melOut.connect(reverb);
+        const scheduleMelody = from => {
+          const at = from + 60 + Math.random() * 90;
+          transport.scheduleOnce(t => {
+            const pool = [...chord.notes].sort((a, b) => a - b).map(n => n + 12);
+            const lean = (Math.random() - 0.5) * 40;               // the whole phrase sits off-pitch
+            let i = Math.floor(Math.random() * pool.length), tt = t;
+            for (let k = 3 + Math.floor(Math.random() * 3); k > 0; k--) {
+              mel.triggerAttackRelease(hzc(pool[i], drift(tt) + lean + (Math.random() - 0.5) * 20), 0.9 + Math.random() * 0.4, tt, 0.5 + Math.random() * 0.2);
+              i = Math.max(0, Math.min(pool.length - 1, i + [-1, 1, -2, 1, 2][Math.floor(Math.random() * 5)]));
+              tt += 1.3 + Math.random() * 0.9;
+            }
+            scheduleMelody(at);
+          }, at);
+        };
+        scheduleMelody(-20);
+
+        /* --- a faint beat: a soft, low-passed kick and brushed snare at ~69 bpm (16 beats per four
+         * breaths) that fades in for a minute or two, then leaves for a few --- */
+        const STEP8 = T / 32;
+        const kick = new Tone.MembraneSynth({
+          volume: -14, pitchDecay: 0.06, octaves: 4,
+          envelope: { attack: 0.002, decay: 0.45, sustain: 0, release: 0.2 },
+        });
+        const snare = new Tone.NoiseSynth({ volume: -22, noise: { type: 'pink' }, envelope: { attack: 0.004, decay: 0.22, sustain: 0, release: 0.1 } });
+        const drumBus = new Tone.Gain(0);
+        const DRUM_LEVEL = 0.5;
+        kick.chain(new Tone.Filter(140, 'lowpass'), drumBus);
+        snare.chain(new Tone.Filter({ frequency: 1600, type: 'bandpass', Q: 0.6 }), new Tone.Filter(2200, 'lowpass'), drumBus);
+        drumBus.chain(new Tone.Filter(1800, 'lowpass'), tapeIn);
+        drumBus.connect(new Tone.Gain(0.15).connect(reverb));
+        let drumN = 0;
+        transport.scheduleRepeat(time => {
+          const s = drumN++ % 8;
+          if (drumBus.gain.getValueAtTime(time) < 0.005) return;     // nothing to hear: skip the work
+          const t = time + (s % 2 ? STEP8 * 0.12 : 0);               // a little swing
+          if (s === 0 || s === 5 || (s === 3 && Math.random() < 0.15)) kick.triggerAttackRelease(52, 0.3, t, 0.7 + Math.random() * 0.2);
+          if (s === 2 || s === 6) snare.triggerAttackRelease(0.2, t + Math.random() * 0.01, 0.4 + Math.random() * 0.2);
+        }, STEP8, T * 4);
+        const scheduleDrums = from => {
+          const at = from + 70 + Math.random() * 120;
+          transport.scheduleOnce(t => {
+            const fin = 25 + Math.random() * 15, hold = 60 + Math.random() * 90, fout = 30;
+            const g = drumBus.gain;
+            g.setValueAtTime(0, t);
+            g.linearRampToValueAtTime(DRUM_LEVEL, t + fin);
+            g.setValueAtTime(DRUM_LEVEL, t + fin + hold);
+            g.linearRampToValueAtTime(0, t + fin + hold + fout);
+            scheduleDrums(at + fin + hold + fout);
+          }, at);
+        };
+        scheduleDrums(0);
 
         /* --- granular voices: real recordings --- */
         const grains = new Set();
@@ -1402,7 +1736,8 @@ void main(){
 
         function retune(v) {
           if (!v.clip) return;
-          v.rate = v.clip.tonal ? 2 ** (pickShift(v.clip, chordWeights(chord, key), PAD_TUNING) / 12) : [0.5, 0.667, 0.75, 1][Math.floor(Math.random() * 4)];
+          v.rate = (v.clip.tonal ? 2 ** (pickShift(v.clip, chordWeights(chord, key), PAD_TUNING) / 12) : [0.5, 0.667, 0.75, 1][Math.floor(Math.random() * 4)])
+            * cts(drift() + (Math.random() - 0.5) * 10);
         }
         // called on every chord change: new grains pick up the chord, old ones fade out under them.
         // Voices hold different clips whenever there are enough to go round.
@@ -1505,29 +1840,42 @@ void main(){
           } catch (err) { console.warn('[drift] clip failed:', c.url, err.message || err); }
         }));
 
-        // occasional tape dropouts, mirrored in the picture
+        /* Tape dropouts, the way a worn VHS does them: not one clean duck but a ragged little
+         * cluster — mostly one or two flutters, sometimes four — each a different depth and length.
+         * The oxide loss takes the top end first, the crease jolts the tape speed (a quick pitch
+         * hiccup), and a dry crinkle of noise rides on it. The picture tears in step. */
+        const crinkle = new Tone.Noise({ type: 'white', volume: -24 }).start();
+        const crinkleGain = new Tone.Gain(0);
+        crinkle.chain(new Tone.Filter({ frequency: 3200, type: 'bandpass', Q: 0.8 }), crinkleGain, satDrive);
+        const hiccup = new Tone.Signal(0);
+        hiccup.connect(wowDelay2.delayTime);
+        const tapeHit = (time, tAt) => {
+          const n = 1 + Math.floor(Math.random() ** 1.6 * 4);
+          const y = 0.15 + Math.random() * 0.7;                    // where the tracking band crosses the picture
+          let dt = 0;
+          for (let i = 0; i < n; i++) {
+            const at = time + dt;
+            const len = 0.025 + Math.random() * 0.11;
+            const level = 0.2 + Math.random() * 0.55;                  // how much survives the dip
+            dropout.gain.setTargetAtTime(level, at, 0.005 + Math.random() * 0.01);
+            dropout.gain.setTargetAtTime(1, at + len, 0.03 + Math.random() * 0.07);
+            headLP.frequency.setTargetAtTime(1300 + Math.random() * 2300, at, 0.008);
+            headLP.frequency.setTargetAtTime(HEAD_LP, at + len, 0.1 + Math.random() * 0.1);
+            crinkleGain.gain.setTargetAtTime(0.12 + Math.random() * 0.25, at, 0.004);
+            crinkleGain.gain.setTargetAtTime(0, at + len * 0.7, 0.02);
+            hiccup.setTargetAtTime((Math.random() - 0.35) * 0.0007, at, 0.015);
+            hiccup.setTargetAtTime(0, at + len, 0.1);
+            A.dropouts.push({ t: tAt + dt, len, y });
+            dt += len + 0.03 + Math.random() * 0.22;
+          }
+          while (A.dropouts.length > 12) A.dropouts.shift();
+        };
         const scheduleDropout = from => {
           const at = from + (25 + Math.random() * 50) * (1.6 - 1.2 * ctl.texture);   // worn tape drops out more often
-          transport.scheduleOnce(time => {
-            const len = 0.08 + Math.random() * 0.25;
-            dropout.gain.setTargetAtTime(0.32, time, 0.012);
-            dropout.gain.setTargetAtTime(1, time + len, 0.04);
-            headLP.frequency.setTargetAtTime(3200, time, 0.02);
-            headLP.frequency.setTargetAtTime(HEAD_LP, time + len, 0.08);
-            A.dropouts.push({ t: at, len });
-            if (A.dropouts.length > 8) A.dropouts.shift();
-            scheduleDropout(at);
-          }, at);
+          transport.scheduleOnce(time => { tapeHit(time, at); scheduleDropout(at); }, at);
         };
         scheduleDropout(0);
-        // a dropout on demand, so the picture's tape cuts are heard as well as seen
-        A.dropNow = len => {
-          const time = Tone.now();
-          dropout.gain.setTargetAtTime(0.32, time, 0.012);
-          dropout.gain.setTargetAtTime(1, time + len, 0.04);
-          headLP.frequency.setTargetAtTime(3200, time, 0.02);
-          headLP.frequency.setTargetAtTime(HEAD_LP, time + len, 0.08);
-        };
+        A.dropNow = () => tapeHit(Tone.now(), transportSeconds());          // one on demand
 
         const startAt = Tone.now() + 0.3;
         const phase0 = phaseAt(startAt);             // computed now, after the graph is built, so nothing drifts
@@ -1550,6 +1898,8 @@ void main(){
           movement(m) {                                          // wow, flutter, chorus, echo warble
             ramp(wowDepth.gain, 0.0004 + 0.0062 * m, 1.2);
             ramp(flutterDepth.gain, 0.00002 + 0.00012 * m, 1.2);
+            ramp(wow2Depth.gain, 0.6 * (0.0004 + 0.0062 * m), 1.2);
+            ramp(flutter2Depth.gain, 0.6 * (0.00002 + 0.00012 * m), 1.2);
             chorus.depth = 0.25 + 0.65 * m;
             ramp(echoWarbleDepth.gain, 0.0005 + 0.006 * m, 1.2);
           },
@@ -1564,7 +1914,7 @@ void main(){
             hiss.volume.rampTo(-52 + 16 * x, 0.6);
             ramp(crackle.gain, 0.3 + 1.6 * x, 0.6);
           },
-          arp(a) { ramp(arpOut.gain, 1.1 * a); },
+          arp(a) { ramp(arpOut.gain, 1.45 * a); },
         };
         A.set = (name, v) => { ctl[name] = v; STAGES[name]?.(v); };
         for (const k of Object.keys(STAGES)) STAGES[k](ctl[k]);
@@ -1604,7 +1954,7 @@ void main(){
       // The Play/Stop button is the on-screen "PLAY ▶" / "STOP ■" itself: a transparent button laid
       // exactly over the text the shader draws (same raster maths as setText).
       const playBtn = document.getElementById('play');
-      let playing = false, playHover = false, building = false;
+      let playing = false, playHover = false, building = false, uiAlpha = 1;
       function placePlay() {
         const k = Math.min(innerWidth, innerHeight) / 270;            // CSS px per text-raster dot
         tctx.font = `16px ${OSD_FONT}`;
@@ -1640,9 +1990,26 @@ void main(){
         playing = on;
         playBtn.setAttribute('aria-label', on ? 'Stop — fades the sound out' : 'Play — starts the sound');
         document.body.classList.toggle('on', on && A.started);
-        showOSD(on ? PLAY_LINES : STOP_LINES);                         // a few blinks, then the other one waits
+        if (on) {
+          // no blink on Play: STOP fades in slowly with the rest of the UI, as the sound swells
+          uiAlpha = 0;
+          showOSD(STOP_LINES, true);
+          if (A.started) startIntro();                                 // first Play: once the sound is built
+        } else {
+          uiAlpha = 1;
+          document.body.classList.remove('ui-intro');
+          showOSD(STOP_LINES);                                         // a few blinks, then PLAY waits
+        }
       };
+      let introTimer;
+      function startIntro() {
+        uiAlpha = 0;
+        document.body.classList.add('ui-intro');
+        clearTimeout(introTimer); clearTimeout(uiIdleTimer);            // idle counts from the end of the fade-in
+        introTimer = setTimeout(() => { document.body.classList.remove('ui-intro'); armUiIdle(); }, 7500);
+      }
       playBtn.addEventListener('click', async () => {
+        if (playing && uiAlpha < 0.5) return;                       // it was faded out: this touch just wakes it
         if (playing) { setPlaying(false); stopSound(); return; }
         setPlaying(true);
         if (A.started) { resumeSound(); return; }
@@ -1660,7 +2027,7 @@ void main(){
           return;
         }
         building = false;
-        if (playing) document.body.classList.add('on'); else stopSound();   // stopped while it was loading
+        if (playing) { document.body.classList.add('on'); startIntro(); } else stopSound();   // stopped while it was loading
       });
 
       muteBtn.addEventListener('click', () => {
@@ -1767,12 +2134,18 @@ void main(){
       }
       function openAbout() {
         if (!aboutFilled) fillAbout();
+        clearTimeout(aboutTimer);
         about.hidden = false;
         about.scrollTop = 0;
+        void about.offsetWidth;                                      // let the fade start from transparent
+        about.classList.add('is-open');
         aboutClose.focus();
       }
+      let aboutTimer;
       function closeAbout() {
-        about.hidden = true;
+        about.classList.remove('is-open');
+        aboutTimer = setTimeout(() => { about.hidden = true; }, 320);
+        wake();                                                      // the button is back underneath as the blue fades
         aboutBtn.focus();
       }
       aboutBtn.addEventListener('click', openAbout);
@@ -1792,11 +2165,20 @@ void main(){
       // hide UI + cursor when still
       let idleTimer;
       let uiIdleTimer;
+      // the UI's idle clock waits for the slow fade-in after Play to finish before it starts counting
+      const armUiIdle = () => {
+        clearTimeout(uiIdleTimer);
+        if (document.body.classList.contains('ui-intro')) return;
+        uiIdleTimer = setTimeout(() => {                                               // UI
+          if (!document.getElementById('about').hidden) { armUiIdle(); return; }      // not while reading
+          document.body.classList.add('ui-idle');
+        }, 7000);
+      };
       const wake = () => {
         document.body.classList.remove('idle', 'ui-idle');
-        clearTimeout(idleTimer); clearTimeout(uiIdleTimer);
+        clearTimeout(idleTimer);
         idleTimer = setTimeout(() => document.body.classList.add('idle'), 3500);       // cursor
-        uiIdleTimer = setTimeout(() => document.body.classList.add('ui-idle'), 7000);  // menu
+        armUiIdle();
       };
       ['mousemove', 'pointerdown', 'touchstart', 'keydown'].forEach(e => addEventListener(e, wake, { passive: true, capture: true }));
       wake();
@@ -1845,7 +2227,13 @@ void main(){
 
           // Before Play: clean, still colour bars. After: the treatment eases in over one breath,
           // and the picture breathes on the audio clock (which starts at the top of an inhale).
-          let b = 0, glitch = 0, sag = 0, textAmt = 0;
+          let b = 0, glitch = 0, glitchY = 0.5, sag = 0, textAmt = 0;
+          // the STOP label fades with the rest of the UI: slowly in after Play (like the sound's attack),
+          // slowly out after 7 s without input, quickly back when woken
+          const cls = document.body.classList;
+          const uiTarget = !playing || !cls.contains('ui-idle') ? 1 : 0;
+          const uiRise = cls.contains('ui-intro') || !A.started ? 1 / 7 : 1 / 0.35;
+          uiAlpha = uiTarget > uiAlpha ? Math.min(1, uiAlpha + dt * uiRise) : Math.max(0, uiAlpha - dt / 3.2);
           const live = Math.min(1, wall / 0.8);                                   // fade up from dark on load
           // engage eases in over one breath on Play and back out on Stop, in step with the audio fade
           engageRaw = Math.max(0, Math.min(1, engageRaw + (playing ? dt / T : -dt / FADE_OUT)));
@@ -1856,7 +2244,10 @@ void main(){
             b = breath(ts);
             for (const d of A.dropouts) {
               const x = ts - d.t;
-              if (x > -0.02 && x < d.len + 0.25) glitch = Math.max(glitch, x < d.len ? 1 : 1 - (x - d.len) / 0.25);
+              if (x > -0.02 && x < d.len + 0.25) {
+                const g = x < d.len ? 1 : 1 - (x - d.len) / 0.25;
+                if (g > glitch) { glitch = g; glitchY = d.y ?? 0.5; }
+              }
             }
             sag = sagAt(ts);
           }
@@ -1866,7 +2257,7 @@ void main(){
             const since = (now - osd.from) / 1000;
             if (osd.hold) {
               if (osdDrawn !== osd) { osdDrawn = osd; setText(osd.lines, true); }
-              textAmt = playHover ? 1 : 0.82;
+              textAmt = (playHover ? 1 : 0.82) * (playing ? ease(uiAlpha) : 1);
             } else if (since < OSD_FOR) {
               if (osdDrawn !== osd) { osdDrawn = osd; setText(osd.lines, true); }
               textAmt = Math.floor(since * 1.6) % 6 === 5 ? 0 : 1;               // a blink now and then
@@ -1918,6 +2309,7 @@ void main(){
           gl.uniform1f(UP.uTime, sceneTime);
           gl.uniform1f(UP.uBreath, b);
           gl.uniform1f(UP.uGlitch, glitch * motion);
+          gl.uniform1f(UP.uGlitchY, glitchY);
           gl.uniform1f(UP.uSag, sag);
           gl.uniform1f(UP.uMotion, motion);
           gl.uniform1f(UP.uEngage, engage);
