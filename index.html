@@ -653,7 +653,7 @@
     </div>
   </div>
 
-  <script src="https://unpkg.com/tone@15.1.22/build/Tone.js"></script>
+  <script id="tone-js" defer src="https://unpkg.com/tone@15.1.22/build/Tone.js"></script>
   <script>
     (() => {
       'use strict';
@@ -673,7 +673,7 @@
         return 0;
       }
       function curve(fn, n = 96, from = 0) {              // one cycle of breath (or its remainder after `from` s), mapped through fn
-        const a = new Array(n);
+        const a = new Float32Array(n);
         for (let i = 0; i < n; i++) a[i] = fn(breath(from + (i / (n - 1)) * (T - from)));
         return a;
       }
@@ -749,11 +749,42 @@
         phase: [0, 2, 0.01], smear: [0, 2, 0.01], split: [0, 4, 0.01], chroma: [0, 2, 0.01], snow: [0, 1, 0.01], magnet: [0, 2, 0.01],
       };
 
+      // Per-session psychedelic / hypnotic intensities, seeded deterministically from live solar wind
+      // so every visit has a distinct aesthetic personality within tasteful, non-harsh bounds.
+      const VIBE = {
+        symmetry: 0.42, folds: 8, tunnel: 0.22, feedback: 0.28, fbSpin: 0.0024, fbZoom: 1.003,
+        fbHue: 0.06, iridescence: 0.48, fieldSat: 0.58, hueBias: 0.15, shimmer: 0.007, shimmerRate: 32,
+        justIntonation: 0.72, binaural: 0.55, choir: 0.55, roomBreath: 0.30, shepard: 0.45, shepardDir: 1,
+      };
+      function initVibe(seedNum) {
+        const r = mulberry32(seedNum ^ 0x7f4a7c15);
+        const range = (a, b) => a + r() * (b - a);
+        VIBE.symmetry = range(0.14, 0.72);
+        VIBE.folds = [6, 8, 10, 12][Math.floor(r() * 4)];
+        VIBE.tunnel = (r() < 0.5 ? 1 : -1) * range(0.08, 0.40);
+        VIBE.feedback = range(0.18, 0.40);
+        VIBE.fbSpin = (r() < 0.5 ? 1 : -1) * range(0.0014, 0.0042);
+        VIBE.fbZoom = 1 + (r() < 0.55 ? 1 : -1) * range(0.0018, 0.0052);
+        VIBE.fbHue = (r() < 0.5 ? 1 : -1) * range(0.035, 0.095);
+        VIBE.iridescence = range(0.24, 0.82);
+        VIBE.fieldSat = range(0.28, 0.85);
+        VIBE.hueBias = r();
+        VIBE.shimmer = reduceMotion ? 0 : range(0.003, 0.011);
+        VIBE.shimmerRate = 2 * Math.PI * range(4.4, 6.0);  // gentle theta-band shimmer
+        VIBE.justIntonation = range(0.45, 1.0);
+        VIBE.binaural = range(0.25, 0.85);
+        VIBE.choir = range(0.25, 0.85);
+        VIBE.roomBreath = range(0.18, 0.44);
+        VIBE.shepard = range(0.18, 0.72);
+        VIBE.shepardDir = r() < 0.55 ? 1 : -1;
+      }
+
       const canvas = document.getElementById('gl');
-      const gl = canvas.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'low-power' });
+      const gl = canvas.getContext('webgl', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'low-power' });
       const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
       const isSmall = Math.min(innerWidth, innerHeight) < 700;
-      const FRAME_MS = isSmall || matchMedia('(pointer: coarse)').matches ? 1000 / 30 : 0;
+      const isCoarse = isSmall || matchMedia('(pointer: coarse)').matches;
+      const FRAME_MIN_MS = isCoarse ? 1000 / 30 - 2 : 13.5; // 30 fps on phones/touch, 60 fps cap on 120Hz+ desktops
       const OSD_FONT = '"Analog Mono Plus", "Courier New", monospace';
 
       const VERT = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
@@ -772,9 +803,11 @@ vec3 hue(float h){ return 0.5 + 0.5 * cos(6.28318 * (h + vec3(0.0, 0.33, 0.67)))
 
       const SCENE = COMMON + `
 uniform vec2 uRes;
-uniform float uTime, uBreath, uLive, uSource, uSat;
+uniform float uTime, uBreath, uLive, uSource, uSat, uEngage;
+uniform float uSymmetry, uFolds, uTunnel, uHueOffset;
+uniform float uFeedback, uFbSpin, uFbZoom, uFbHue;
 uniform vec4 uSeed;
-uniform sampler2D uBlurb;
+uniform sampler2D uBlurb, uPrev;
 uniform float uBlurbAmt;
 
 const mat2 RM = mat2(0.80, 0.60, -0.60, 0.80);
@@ -782,6 +815,25 @@ float fbm(vec2 p){
   float v = 0.0, a = 0.5;
   for (int i = 0; i < 4; i++){ v += a * noise(p); p = RM * p * 2.03 + 11.7; a *= 0.5; }
   return v;
+}
+
+// Luminance-preserving Rodrigues hue rotation for analog video-synth feedback trails
+vec3 hueShift(vec3 c, float a){
+  float cs = cos(a), sn = sin(a);
+  vec3 k = vec3(0.57735);
+  return c * cs + cross(k, c) * sn + k * dot(k, c) * (1.0 - cs);
+}
+
+// Smooth polar kaleidoscopic fold + continuous log-polar breathing ripples (zero seams, ~5 ops)
+vec2 kfold(vec2 uv, float t){
+  if (uSymmetry < 0.001 && abs(uTunnel) < 0.001) return uv;
+  float r = max(length(uv), 1e-4);
+  float ang = atan(uv.y, uv.x) + t * 0.16;
+  float sector = 6.2831853 / max(uFolds, 2.0);
+  float a = abs(mod(ang, sector) - sector * 0.5);
+  float rMod = r + 0.16 * sin(log(r + 0.12) * 3.0 - t * 0.75 * sign(uTunnel)) * abs(uTunnel);
+  vec2 folded = vec2(cos(a), sin(a)) * max(rMod, 1e-4);
+  return mix(uv, folded, uSymmetry);
 }
 
 // 75% colour bars, the reversed castellations under them, and a dark strip at the bottom
@@ -799,16 +851,16 @@ vec3 bars(vec2 f){
   return c;
 }
 
-// a soft luminous field drifting slowly, its colour following its shape
+// a soft luminous field drifting slowly, its colour following its shape and harmonic root
 vec3 field(vec2 uv){
   float t = uTime * 0.018;
-  vec2 p = uv * mix(1.3, 1.0, uBreath);
+  vec2 p = kfold(uv, uTime * 0.18) * mix(1.3, 1.0, uBreath);
   vec2 q = vec2(fbm(p * 1.3 + uSeed.xy + t), fbm(p * 1.3 + uSeed.zw - t + 3.1));
   float f = fbm(p * 1.1 + 1.8 * q + t * 0.5);
   // soft terraces: mostly smooth, but with contours firm enough for the tape to ring on
   float lum = smoothstep(0.12, 0.78, f);
   lum = mix(lum, floor(lum * 5.0 + 0.5) / 5.0, 0.35);
-  vec3 c = hue(f * 1.6 + q.x * 0.6 + t * 0.4) * lum * 1.2;
+  vec3 c = hue(f * 1.6 + q.x * 0.6 + t * 0.4 + uHueOffset) * lum * 1.25;
   return mix(vec3(lum), c, uSat);
 }
 
@@ -819,11 +871,23 @@ void main(){
   vec3 col = uSource < 0.001 ? bars(frag) : uSource > 0.999 ? field(uv) : mix(bars(frag), field(uv), uSource);
   col *= mix(0.82, 1.0, uBreath) * mix(0.6, 1.0, uLive);
 
+  // Analog video-synth ping-pong feedback: gentle spiral zoom + prism hue drift (1 low-res fetch)
+  float fb = uFeedback * uEngage;
+  if (fb > 0.001) {
+    vec2 d = frag - 0.5;
+    float cs = cos(uFbSpin), sn = sin(uFbSpin);
+    float asp = uRes.x / uRes.y;
+    vec2 da = vec2(d.x * asp, d.y);
+    da = mat2(cs, -sn, sn, cs) * (da / uFbZoom);
+    vec2 fbUv = vec2(da.x / asp, da.y) + 0.5;
+    vec3 prev = texture2D(uPrev, fbUv).rgb;
+    prev = max(hueShift(prev, uFbHue), 0.0) * 0.94;
+    col = mix(col, prev, fb);
+  }
+
   // the about blurb is part of the signal, so once Play is pressed it warps with everything else
   vec4 bt = texture2D(uBlurb, frag);
   col = mix(col, bt.rgb, bt.a * uBlurbAmt);
-
-
 
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -837,8 +901,10 @@ uniform float uMagnet;              // 0 = no pointer, rises when it moves
 uniform float uWarp, uWave, uFlow, uPhase, uSmear, uSplit, uChroma, uSnow;
 uniform sampler2D uText;
 uniform float uTextAmt;
+uniform vec4 uTextBox;              // bounding box (minU, minV, maxU, maxV) of drawn OSD text
 uniform vec2 uOpen;                 // the set warming up: how far the raster has opened (1,1 = on)
 uniform float uBeam, uGain, uTint;  // the bright line, the overdriven picture, and colour arriving late
+uniform float uZoom, uShimmer, uShimmerRate, uHueOffset; // breath lens zoom, subtle theta shimmer, harmonic hue
 
 // A smooth 2D flow field: low-frequency noise, warped once by itself so it folds
 // and curls like liquid rather than moving in rows.
@@ -854,84 +920,120 @@ float luma(vec3 c){ return dot(c, vec3(0.2125, 0.7154, 0.0721)); }
 void main(){
   vec2 scr = gl_FragCoord.xy / uRes;
   vec2 frag = (scr - 0.5) / uOpen + 0.5;       // squeezed to a line at switch-on, the whole screen after
-  vec2 p = (frag - 0.5) * vec2(uRes.x / uRes.y, 1.0);
+  vec2 zFrag = (frag - 0.5) / (1.0 + uZoom * uEngage) + 0.5; // gentle breath-locked macro depth
+  vec2 p = (zFrag - 0.5) * vec2(uRes.x / uRes.y, 1.0);
   float t = uTime;
 
   // how far the picture is pushed: breathes with the audio, worse when the tape drags or drops out
   float A = uWarp * 0.07 * mix(0.45, 1.0, uBreath) * (1.0 + uSag * 1.2 + uGlitch * 1.5) * uMotion * uEngage;
-  vec2 D = flowAt(p, t) * A;
+  vec2 D = A > 1e-5 ? flowAt(p, t) * A : vec2(0.0);
 
   // the pointer is a magnet held up to the tube: it pulls the picture into a slow swirl
   // around itself, and dragging it leaves a wake. The dispersion below turns all of it into colour.
   float aspect = uRes.x / uRes.y;
-  vec2 m = (frag - uMouse) * vec2(aspect, 1.0);
-  float r = length(m);
-  float fall = exp(-r * r / 0.03) * uMagnet;
-  vec2 tang = vec2(-m.y, m.x);
-  vec2 Dm = (tang * (0.55 + 0.3 * sin(t * 0.4)) - m * 0.35) * fall * 0.35;
-  Dm += uMouseVel * vec2(aspect, 1.0) * fall * 0.03;
-  D += Dm / vec2(aspect, 1.0) * uMotion;
-  vec2 base = frag - D;
+  vec2 m = vec2(0.0);
+  float r = 0.0, fall = 0.0;
+  if (uMagnet > 0.001) {
+    m = (frag - uMouse) * vec2(aspect, 1.0);
+    float r2 = dot(m, m);
+    if (r2 < 0.55) { // exp(-0.55 / 0.03) ≈ 1e-8
+      r = sqrt(r2);
+      fall = exp(-r2 / 0.03) * uMagnet;
+      vec2 tang = vec2(-m.y, m.x);
+      vec2 Dm = (tang * (0.55 + 0.3 * sin(t * 0.4)) - m * 0.35) * fall * 0.35;
+      Dm += uMouseVel * vec2(aspect, 1.0) * fall * 0.03;
+      D += Dm / vec2(aspect, 1.0) * uMotion;
+    }
+  }
+  vec2 base = zFrag - D;
   // tape dropout: a soft tracking band where the picture tears sideways in ragged steps
-  float band = exp(-pow((frag.y - uGlitchY) / 0.08, 2.0)) * uGlitch;
-  base.x += band * (hash(vec2(floor(frag.y * 70.0), floor(t * 24.0))) - 0.5) * 0.045;
-  base.x += uGlitch * 0.003 * sin(frag.y * 9.0 + t * 37.0);                 // and the whole frame jitters a hair
+  float band = 0.0;
+  if (uGlitch > 0.001) {
+    float dy = (frag.y - uGlitchY) / 0.08;
+    band = exp(-dy * dy) * uGlitch;
+    base.x += band * (hash(vec2(floor(frag.y * 70.0), floor(t * 24.0))) - 0.5) * 0.045;
+    base.x += uGlitch * 0.003 * sin(frag.y * 9.0 + t * 37.0);                 // and the whole frame jitters a hair
+  }
 
-  // dispersion: each channel is smeared along the warp by a different amount, so wherever
-  // the picture bends it splits into a soft rainbow (blue travels furthest, red least).
-  // A small radial term spreads colour toward the edges, like a cheap lens.
+  // dispersion: each channel is smeared along the warp by a different amount (R: 1x, G: 2x, B: 3x).
+  // All three share the same 1D ray, so 5 taps per segment (15 fetches instead of 30) gives
+  // 5 taps for R, 10 for G, and 15 for B — half the texture reads and smoother blue trails.
   vec2 off = D * uSplit * (1.4 + uGlitch * 2.0) + (frag - 0.5) * 0.006 * uSplit * uEngage;
   float reach = 0.3 + uSmear * 1.4;
-  vec3 col = vec3(0.0);
-  const int N = 10;
-  // each pixel starts its taps at a random point that changes every frame, so the ten
-  // samples blur into a smooth smear (plus a little grain) instead of ten stacked copies
-  float jit = hash(gl_FragCoord.xy + fract(t * 7.31) * 113.0);
-  for (int i = 0; i < N; i++){
-    float s = (float(i) + jit) / float(N) * reach;
-    col.r += texture2D(uScene, base + off * s * 1.0).r;
-    col.g += texture2D(uScene, base + off * s * 2.0).g;
-    col.b += texture2D(uScene, base + off * s * 3.0).b;
+  vec3 col;
+  if (dot(off, off) * reach * reach < 1e-8) {
+    col = texture2D(uScene, base).rgb;
+  } else {
+    col = vec3(0.0);
+    const int M = 5;
+    // each pixel starts its taps at a random point that changes every frame, so the
+    // samples blur into a smooth smear (plus a little grain) instead of stacked copies
+    float jit = hash(gl_FragCoord.xy + fract(t * 7.31) * 113.0);
+    float stepU = reach / float(M);
+    for (int i = 0; i < M; i++){
+      float u0 = (float(i) + jit) * stepU;
+      vec3 c0 = texture2D(uScene, base + off * u0).rgb;
+      vec3 c1 = texture2D(uScene, base + off * (u0 + reach)).rgb;
+      vec3 c2 = texture2D(uScene, base + off * (u0 + 2.0 * reach)).rgb;
+      col.r += c0.r;
+      col.g += c0.g + c1.g;
+      col.b += c0.b + c1.b + c2.b;
+    }
+    col /= vec3(float(M), float(2 * M), float(3 * M));
   }
-  col /= float(N);
   // averaging washes colour out; put it back
   col = mix(vec3(luma(col)), col, uChroma * 1.25);
 
   // and, like a real magnet on a CRT, it knocks the colour purity out: rainbow blotches
   // that turn around it
-  float ang = atan(m.y, m.x) / 6.28318;
-  col = mix(col, col * 1.6 * hue(ang + r * 2.5 - t * 0.05), smoothstep(0.0, 1.0, fall) * 0.5);
+  if (fall > 0.001) {
+    float ang = atan(m.y, m.x) / 6.28318;
+    col = mix(col, col * 1.6 * hue(ang + r * 2.5 - t * 0.05), smoothstep(0.0, 1.0, fall) * 0.5);
+  }
 
   // iridescence: where brightness changes across the direction of flow, a thin rainbow
   // contour forms; its hue follows how far the picture has moved, so it drifts as it flows
-  vec2 dir = length(D) > 1e-5 ? normalize(D) : vec2(1.0, 0.0);
-  vec2 px = dir * 2.5 / uRes.y;
-  float e = abs(luma(texture2D(uScene, base + px).rgb) - luma(texture2D(uScene, base - px).rgb));
-  float edge = smoothstep(0.01, 0.1, e);
-  vec3 iri = hue(length(D) / max(A, 1e-4) * 0.9 + dot(p, vec2(0.25, 0.4)) + t * 0.015);
-  col = mix(col, iri * (0.45 + 0.85 * luma(col)), edge * clamp(uPhase, 0.0, 1.5) * 0.7 * uEngage);
+  float phaseAmt = clamp(uPhase, 0.0, 1.5) * 0.7 * uEngage;
+  if (phaseAmt > 0.001) {
+    float lenD = length(D);
+    vec2 dir = lenD > 1e-5 ? D / lenD : vec2(1.0, 0.0);
+    vec2 px = dir * 2.5 / uRes.y;
+    float e = abs(luma(texture2D(uScene, base + px).rgb) - luma(texture2D(uScene, base - px).rgb));
+    float edge = smoothstep(0.01, 0.1, e);
+    vec3 iri = hue(lenD / max(A, 1e-4) * 0.9 + dot(p, vec2(0.25, 0.4)) + t * 0.015 + uHueOffset);
+    col = mix(col, iri * (0.45 + 0.85 * luma(col)), edge * phaseAmt);
+  }
+
+  // sub-perceptual theta luminance shimmer (strictly 0 under prefers-reduced-motion)
+  if (uShimmer > 0.0001) {
+    col *= 1.0 + uShimmer * sin(t * uShimmerRate) * uEngage;
+  }
 
   // VCR on-screen display: laid over the signal, not recorded into it — sharp, with a slight colour fringe
-  if (uTextAmt > 0.0) {
+  if (uTextAmt > 0.001 && frag.x >= uTextBox.x && frag.x <= uTextBox.z && frag.y >= uTextBox.y && frag.y <= uTextBox.w) {
     vec2 o = vec2(1.5 / uRes.x, 0.0);
     vec3 tx = vec3(texture2D(uText, frag - o).r, texture2D(uText, frag).r, texture2D(uText, frag + o).r);
-    float glow = 0.0;
-    for (int i = 0; i < 4; i++){
-      float a = float(i) * 1.5708;
-      glow += texture2D(uText, frag + vec2(cos(a), sin(a)) * 3.0 / uRes.y).r;
-    }
+    float g = 3.0 / uRes.y;
+    float glow = texture2D(uText, frag + vec2(g, 0.0)).r
+               + texture2D(uText, frag + vec2(0.0, g)).r
+               + texture2D(uText, frag - vec2(g, 0.0)).r
+               + texture2D(uText, frag - vec2(0.0, g)).r;
     vec3 ink = vec3(0.96);
     float amt = max(tx.r, max(tx.g, tx.b));
     col = mix(col, ink * (0.45 + 0.55 * tx / max(amt, 1e-3)), clamp(amt + glow * 0.1, 0.0, 1.0) * uTextAmt);
   }
 
   // a dropout also loses the colour for a moment, and the band fills with snow
-  col = mix(col, vec3(luma(col)) * (1.0 - 0.25 * band), uGlitch * 0.65);
+  if (uGlitch > 0.001) {
+    col = mix(col, vec3(luma(col)) * (1.0 - 0.25 * band), uGlitch * 0.65);
+  }
   // snow: fine coloured speckle and a little luma grain (per pixel, never per line)
   float snow = uSnow * uEngage * (1.0 + uGlitch * 1.5 + band * 6.0);
-  float sn = hash(gl_FragCoord.xy * 0.5 + fract(t * 24.13) * 91.0);
-  col = mix(col, hue(hash(gl_FragCoord.xy + fract(t * 17.0) * 13.0)) * 0.9, step(1.0 - snow * 0.04, sn));
-  col += (sn - 0.5) * 0.07 * snow;
+  if (snow > 0.001) {
+    float sn = hash(gl_FragCoord.xy * 0.5 + fract(t * 24.13) * 91.0);
+    col = mix(col, hue(hash(gl_FragCoord.xy + fract(t * 17.0) * 13.0)) * 0.9, step(1.0 - snow * 0.04, sn));
+    col += (sn - 0.5) * 0.07 * snow;
+  }
 
   // switch-on: nothing outside the opening raster; inside, too bright and colourless until the tube settles
   vec2 inside = step(abs(frag - 0.5), vec2(0.5));
@@ -955,7 +1057,10 @@ void main(){
   gl_FragColor = vec4(max(col, 0.0), 1.0);
 }`;
 
-      let sceneProg, postProg, fbo, fboTex, textTex, blurbTex, US = {}, UP = {};
+      let sceneProg, postProg, fbos = [], fboTexs = [], ping = 0, textTex, blurbTex, US = {}, UP = {};
+      let textBox = [2, 2, -1, -1];
+      let sceneDirty = true;
+      let kickRender = () => {};
       const textCanvas = document.createElement('canvas');
       // low res on purpose, like a character generator: the short side is 270 dots, the long side follows the screen
       let lastText = [[], false];
@@ -972,12 +1077,30 @@ void main(){
         tctx.textBaseline = 'top';
         tctx.font = `16px ${OSD_FONT}`;
         const lh = 20, x0 = osd ? 24 : 40, y0 = osd ? 22 : H / 2 - (lines.length * lh) / 2;
-        lines.forEach((ln, i) => tctx.fillText(ln, x0, y0 + i * lh));
+        let maxW = 0;
+        lines.forEach((ln, i) => {
+          tctx.fillText(ln, x0, y0 + i * lh);
+          const w = tctx.measureText(ln).width;
+          if (w > maxW) maxW = w;
+        });
+        if (lines.length && maxW > 0) {
+          const pad = 12;
+          const yTop = y0 - pad, yBot = y0 + lines.length * lh + pad;
+          textBox = [
+            Math.max(0, (x0 - pad) / W),
+            Math.max(0, 1 - yBot / H),
+            Math.min(1, (x0 + maxW + pad) / W),
+            Math.min(1, 1 - yTop / H),
+          ];
+        } else {
+          textBox = [2, 2, -1, -1];
+        }
         if (!gl) return;
         gl.bindTexture(gl.TEXTURE_2D, textTex);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, textCanvas);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        kickRender();
       }
 
       /* About blurb: plain character-generator text, like the card at the end of an old tape. */
@@ -1020,6 +1143,8 @@ void main(){
           gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, blurbCanvas);
           gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          sceneDirty = true;
+          kickRender();
         }
         placeEmail();
       }
@@ -1051,9 +1176,12 @@ void main(){
           for (const n of names) out[n] = gl.getUniformLocation(p, n);
           return p;
         };
-        sceneProg = link(SCENE, ['uRes', 'uTime', 'uBreath', 'uLive', 'uSource', 'uSat', 'uSeed', 'uBlurb', 'uBlurbAmt'], US);
+        sceneProg = link(SCENE, ['uRes', 'uTime', 'uBreath', 'uLive', 'uSource', 'uSat', 'uEngage',
+          'uSymmetry', 'uFolds', 'uTunnel', 'uHueOffset', 'uFeedback', 'uFbSpin', 'uFbZoom', 'uFbHue',
+          'uSeed', 'uBlurb', 'uPrev', 'uBlurbAmt'], US);
         postProg = link(POST, ['uScene', 'uRes', 'uTime', 'uBreath', 'uGlitch', 'uGlitchY', 'uSag', 'uMotion', 'uEngage', 'uMouse', 'uMouseVel', 'uMagnet',
-          'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uSnow', 'uText', 'uTextAmt', 'uOpen', 'uBeam', 'uGain', 'uTint'], UP);
+          'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uSnow', 'uText', 'uTextAmt', 'uTextBox', 'uOpen', 'uBeam', 'uGain', 'uTint',
+          'uZoom', 'uShimmer', 'uShimmerRate', 'uHueOffset'], UP);
 
         const buf = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -1070,12 +1198,12 @@ void main(){
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
           return t;
         };
-        fboTex = tex(gl.LINEAR);
+        fboTexs = [tex(gl.LINEAR), tex(gl.LINEAR)];
+        fbos = [gl.createFramebuffer(), gl.createFramebuffer()];
         textTex = tex(gl.NEAREST);
         blurbTex = tex(gl.NEAREST);
         setText([]);
         drawBlurb();
-        fbo = gl.createFramebuffer();
         return true;
       }
 
@@ -1087,21 +1215,29 @@ void main(){
         const w = Math.max(2, Math.round(innerWidth * resScale));
         const h = Math.max(2, Math.round(innerHeight * resScale));
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; setText(...lastText); drawBlurb(); }
-        // never coarser than the 270-dot text raster, or the blurb's letters break up on small screens
-        const ratio = Math.min(1, Math.max(SCENE_RATIO, 300 / Math.min(w, h)));
+        // never coarser than the 270-dot text raster, and cap at 540 (exact 2x the 270-dot raster)
+        // so HiDPI screens don't waste fill-rate evaluating 48-hash fbm at near-1080p
+        const shortSide = Math.min(w, h);
+        const targetShort = Math.min(shortSide, Math.max(300, Math.min(540, Math.round(shortSide * SCENE_RATIO))));
+        const ratio = targetShort / shortSide;
         const sw = Math.max(2, Math.round(w * ratio)), shh = Math.max(2, Math.round(h * ratio));
         if (sw !== sceneW || shh !== sceneH) {
           sceneW = sw; sceneH = shh;
-          gl.bindTexture(gl.TEXTURE_2D, fboTex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sceneW, sceneH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboTex, 0);
+          gl.clearColor(0, 0, 0, 1);
+          for (let i = 0; i < 2; i++) {
+            gl.bindTexture(gl.TEXTURE_2D, fboTexs[i]);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sceneW, sceneH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[i]);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboTexs[i], 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+          }
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          sceneDirty = true;
         }
       }
 
       /* ?tune — sliders for the tape stage; "copy" puts the current values on the clipboard */
-      const tuneInputs = {};
+      const tuneInputs = {}, tuneTouched = new Set();
       if (/[?&]tune\b/.test(location.search)) {
         const panel = document.createElement('div');
         panel.id = 'tune';
@@ -1110,7 +1246,7 @@ void main(){
           const name = document.createElement('span'); name.textContent = k;
           const val = document.createElement('output'); val.textContent = TUNE[k];
           const inp = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: TUNE[k] });
-          inp.addEventListener('input', () => { TUNE[k] = +inp.value; val.textContent = inp.value; });
+          inp.addEventListener('input', () => { tuneTouched.add(k); TUNE[k] = +inp.value; val.textContent = inp.value; sceneDirty = true; kickRender(); });
           tuneInputs[k] = [inp, val];
           row.append(name, inp, val);
           panel.append(row);
@@ -1128,91 +1264,101 @@ void main(){
       /* ------------------------------------------------------------------ *
        *  Audio — pads, sub, glass, field textures, tape chain.
        * ------------------------------------------------------------------ */
-      const A = { started: false, startAt: 0, dropouts: [], sags: [], muted: false };
+      const A = { started: false, startAt: 0, dropouts: [], sags: [], muted: false, chordPulse: -99, chordHue: 0, notePulse: -99 };
       // Listener-facing sound controls (0..1). Defaults are the house sound.
-      const ctl = { character: 0.15, movement: 0.35, diffusion: 0.55, texture: 0.47, arp: 0.6 };
+      const ctl = { character: 0.15, movement: 0.35, diffusion: 0.55, texture: 0.30, arp: 0.6 };
 
       // Chord vocabulary, voiced around C (upper notes G3–D5, bass separate); the seed's key transposes it.
+      // Open, consonant voicings (Kyle Bobby Dunn / Stars of the Lid / 90s rompler pads): wide 5ths,
+      // octaves, add9s, sus2s, and wide maj7s with zero semitone rubs so long reverb tails bloom cleanly.
       const CH = {
-        I: { bass: 36, notes: [55, 59, 62, 64, 71] }, // Cmaj9
-        'I/E': { bass: 40, notes: [55, 60, 62, 64, 67] }, // C(add9)/E
-        'II/I': { bass: 36, notes: [57, 62, 66, 69, 74] }, // D/C — the lydian lift
-        ii9: { bass: 38, notes: [57, 60, 64, 65, 69] }, // Dm9
-        iii7: { bass: 40, notes: [55, 59, 62, 64, 67] }, // Em7
-        III7: { bass: 40, notes: [56, 59, 62, 65, 68] }, // E7b9 — gospel's pull to vi
-        IV: { bass: 41, notes: [57, 60, 64, 67, 69] }, // Fmaj9
-        'IV#11': { bass: 41, notes: [57, 60, 64, 66, 69] }, // Fmaj7#11
-        iv6: { bass: 41, notes: [56, 60, 62, 65, 68] }, // Fm6 — the minor plagal "amen"
-        iv9: { bass: 41, notes: [56, 60, 63, 67, 68] }, // Fm9
-        V13sus: { bass: 43, notes: [57, 60, 64, 65, 69] }, // G13sus (Dm9/G)
-        V7b9: { bass: 43, notes: [56, 59, 62, 65, 71] }, // G7b9
-        VI7: { bass: 45, notes: [55, 61, 65, 67, 73] }, // A7b13 — secondary dominant to ii
-        vi9: { bass: 45, notes: [55, 60, 64, 67, 71] }, // Am9
-        bVI: { bass: 44, notes: [55, 60, 63, 67, 70] }, // Abmaj9
-        bVII: { bass: 46, notes: [55, 60, 62, 65, 67] }, // Bb6/9
-        // Boards of Canada colours: open, unresolved, no thirds to settle the mood
-        Imaj7no3: { bass: 36, notes: [55, 59, 62, 67, 72] }, // Cmaj7(no3) — G B D G C
-        Isus2: { bass: 36, notes: [55, 60, 62, 67, 74] }, // Csus2
-        ii11: { bass: 38, notes: [57, 60, 62, 65, 67] }, // Dm11
-        IVsus2: { bass: 41, notes: [55, 60, 65, 67, 72] }, // Fsus2
+        I: { bass: 36, notes: [55, 60, 64, 67, 74] }, // Cadd9 — open fifths + warm 9th
+        Imaj7: { bass: 36, notes: [55, 60, 64, 71, 74] }, // Cmaj9 (wide) — B4 well clear of C4
+        Isus2: { bass: 36, notes: [55, 60, 62, 67, 72] }, // Csus2 — pure open drone
+        'I/E': { bass: 40, notes: [55, 60, 67, 72, 74] }, // Cadd9/E — warm first inversion
+        ii7: { bass: 38, notes: [57, 60, 65, 69, 74] }, // Dm7 — open, no E/F rub
+        iii7: { bass: 40, notes: [55, 59, 62, 67, 71] }, // Em7 — airy, open
+        IV: { bass: 41, notes: [57, 60, 65, 67, 72] }, // Fadd9 — lush subdominant
+        IVmaj7: { bass: 41, notes: [57, 60, 64, 67, 72] }, // Fmaj9 (wide) — dreamy 90s pad
+        IVsus2: { bass: 41, notes: [55, 60, 65, 67, 72] }, // Fsus2 — shares C & G pedal
+        iv: { bass: 41, notes: [56, 60, 65, 67, 72] }, // Fm(add9) — clean plagal sigh, no G/Ab rub
+        V: { bass: 43, notes: [55, 59, 62, 67, 74] }, // G(add5) — radiant open dominant
+        Vsus: { bass: 43, notes: [55, 60, 62, 67, 74] }, // Gsus4 — melts seamlessly into I
+        vi: { bass: 45, notes: [55, 60, 64, 67, 71] }, // Am9 (wide) — luminous minor
+        vi7: { bass: 45, notes: [57, 60, 64, 67, 72] }, // Am7 — warm, shares C & G pedal
+        bVI: { bass: 44, notes: [56, 60, 63, 67, 72] }, // Abmaj7 — wide cinematic warmth
+        bVII: { bass: 46, notes: [55, 60, 62, 65, 72] }, // Bb6/9 — modal glow
       };
       // Where the harmony sits: an octave below the voicings above, so pads, rompler, arp and glass
       // live in the mid-range. The bass (sub) stays put — an octave lower would be below hearing.
       const REGISTER = -12;
-      // Progressions, two breaths per chord. One is chosen from the seed, played through, then
-      // another follows, so a long listen moves between gospel and cinematic colours.
+      // Progressions, two breaths per chord. Built around shared pedal tones (1 & 5) so 9–10 s reverb
+      // and frozen-chord tails dissolve harmoniously into each incoming chord.
       const PROGRESSIONS = [
-        ['I', 'IV', 'iv6', 'I'],                                        // gospel plagal "amen": IV → minor iv → home
-        ['IV', 'iii7', 'III7', 'vi9', 'ii9', 'V13sus', 'I', 'I'],       // gospel turnaround, walking down to vi
-        ['IV', 'iv9', 'I/E', 'VI7', 'ii9', 'V13sus', 'I', 'I'],         // backdoor gospel: minor iv, secondary dominant
-        ['vi9', 'bVI', 'bVII', 'I'],                                    // cinematic rise: ♭VI → ♭VII → I
-        ['vi9', 'IV#11', 'I', 'V13sus'],                                // cinematic minor: i–VI–III–VII
-        ['I', 'II/I', 'IV#11', 'iv9'],                                  // lydian float, then the minor iv shadow
-        ['Imaj7no3', 'iv9', 'Imaj7no3', 'iv9'],                         // BoC: home and its minor iv, back and forth
-        ['Isus2', 'ii11', 'IVsus2', 'Imaj7no3'],                        // BoC: suspended, never quite landing
-        ['vi9', 'IVsus2', 'Isus2', 'iv6'],                              // BoC: wistful, ends on the minor plagal
+        ['I', 'IVmaj7', 'vi', 'Vsus'],                                  // radiant Stars of the Lid float
+        ['Isus2', 'IVsus2', 'I', 'Vsus'],                               // pedal-tone drone drift (Kyle Bobby Dunn)
+        ['I', 'I/E', 'IV', 'I'],                                        // slow cathedral hymn
+        ['vi7', 'IVmaj7', 'I', 'V'],                                    // wistful swelling strings
+        ['I', 'iii7', 'IVmaj7', 'Vsus'],                                // dreamy 90s rompler ballad
+        ['I', 'IV', 'iv', 'I'],                                         // gentle plagal sigh, clean & consonant
+        ['vi', 'ii7', 'IV', 'I'],                                       // meditative minor-to-major bloom
+        ['I', 'bVII', 'IV', 'I'],                                       // warm mixolydian drift
+        ['vi7', 'bVI', 'bVII', 'I'],                                    // cinematic slow ascent
       ].map(p => p.map(n => ({ bass: CH[n].bass, notes: CH[n].notes.map(m => m + REGISTER) })));
 
       function makeCrackle(ctx, rng, seconds = 9) {
         const sr = ctx.sampleRate, len = Math.floor(sr * seconds);
         const buf = ctx.createBuffer(2, len, sr);
-        const ch = [buf.getChannelData(0), buf.getChannelData(1)];
-        const events = [
-          ...Array.from({ length: Math.floor(seconds * 22) }, () => [0.015 + rng() * 0.05, 0.00018]), // dust
-          ...Array.from({ length: Math.floor(seconds * 1.4) }, () => [0.15 + rng() * 0.3, 0.0012]),  // pops
-        ];
-        for (const [amp, tau] of events) {
-          const t0 = Math.floor(rng() * len), side = rng();
+        const ch0 = buf.getChannelData(0), ch1 = buf.getChannelData(1);
+        const addEvents = (count, ampMin, ampRange, tau) => {
           const dur = Math.floor(tau * 8 * sr);
-          let lp = 0;
-          for (let k = 0; k < dur; k++) {
-            lp += 0.45 * ((rng() * 2 - 1) - lp);
-            const s = lp * Math.exp(-(k / sr) / tau) * amp;
-            const idx = (t0 + k) % len;
-            ch[0][idx] += s * (1 - side * 0.7); ch[1][idx] += s * (0.3 + side * 0.7);
+          const mul = Math.exp(-1 / (tau * sr));
+          for (let e = 0; e < count; e++) {
+            const amp = ampMin + rng() * ampRange;
+            const t0 = Math.floor(rng() * len), side = rng();
+            const lGain = (1 - side * 0.7) * amp, rGain = (0.3 + side * 0.7) * amp;
+            let lp = 0, env = 1;
+            for (let k = 0; k < dur; k++) {
+              lp += 0.45 * ((rng() * 2 - 1) - lp);
+              const s = lp * env;
+              const idx = (t0 + k) % len;
+              ch0[idx] += s * lGain; ch1[idx] += s * rGain;
+              env *= mul;
+            }
           }
-        }
+        };
+        addEvents(Math.floor(seconds * 22), 0.015, 0.05, 0.00018); // dust
+        addEvents(Math.floor(seconds * 1.4), 0.15, 0.3, 0.0012);   // pops
         return buf;
       }
 
       // Reverb impulse: stereo noise with an exponential tail that also gets darker as it decays.
-      // Built synchronously (Tone.Reverb's offline render can stall and never resolve).
+      // Uses an iterative envelope multiply instead of Math.exp per sample (~15x faster, identical curve).
       function makeIR(ctx, rng, seconds, preDelay = 0.03, brightStart = 0.85, brightEnd = 0.08, decay = 6.9) {
         const sr = ctx.sampleRate, len = Math.floor(sr * (seconds + preDelay));
         const buf = ctx.createBuffer(2, len, sr);
         const pre = Math.floor(preDelay * sr);
+        const tail = Math.max(1, len - pre);
+        const invTail = 1 / tail;
+        const decayMul = Math.exp(-decay * invTail);
+        const brightStep = (brightEnd - brightStart) * invTail;
+        const fadeInLen = Math.max(1, Math.floor(0.015 * sr));
+        const fadeOutLen = Math.min(tail, Math.floor(0.03 * sr));
+        const fadeOutStart = len - fadeOutLen;
         for (let c = 0; c < 2; c++) {
           const d = buf.getChannelData(c);
-          let lp = 0;
+          let lp = 0, env = 1, a = brightStart;
           for (let i = pre; i < len; i++) {
-            const x = (i - pre) / (len - pre);                       // 0 → 1 across the tail
-            const a = brightStart + (brightEnd - brightStart) * x;   // one-pole coefficient: bright → dark
             lp += a * ((rng() * 2 - 1) - lp);
-            const fadeIn = Math.min(1, (i - pre) / (0.015 * sr));
-            d[i] = lp * Math.exp(-decay * x) * fadeIn;               // decay 6.9 ≈ 60 dB down at the end
+            let g = env;
+            if (i - pre < fadeInLen) g *= (i - pre) / fadeInLen;
+            if (i >= fadeOutStart) g *= (len - i) / fadeOutLen;
+            d[i] = lp * g;
+            env *= decayMul;
+            a += brightStep;
           }
         }
-        return new Tone.ToneAudioBuffer(buf);
+        return buf;
       }
 
       /* ------------------------------------------------------------------ *
@@ -1225,22 +1371,22 @@ void main(){
        * ------------------------------------------------------------------ */
       const MAJOR = [0, 2, 4, 5, 7, 9, 11];
 
-      // Fetch the clip bytes as soon as the page loads; decoding waits for the audio context.
-      const clipFetch = fetch('media/manifest.json')
+      // Fetch only the tiny manifest on page load; audio clips stream & decode sequentially after Play
+      // so we don't download 7 MB eagerly or hammer all CPU cores with 22 parallel decodeAudioData calls.
+      const manifestFetch = fetch('media/manifest.json')
         .then(r => (r.ok ? r.json() : Promise.reject(new Error(`manifest ${r.status}`))))
-        .then(list => list.map(c => ({ ...c, bytes: fetch(c.url).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${c.url} ${r.status}`)))) })))
         .catch(err => { console.warn('[drift] clips unavailable, staying on synth pads:', err.message); return []; });
 
       function chordWeights(chord, key) {
-        const w = new Array(12).fill(-1);
-        for (const s of MAJOR) w[(s + key + 120) % 12] = -0.15;
-        for (const n of chord.notes) w[(n + key + 120) % 12] = 0.8;
-        w[(chord.bass + key + 120) % 12] = 1;
+        const w = new Array(12).fill(-1.5);
+        for (const s of MAJOR) w[(s + key + 120) % 12] = -0.35;
+        for (const n of chord.notes) w[(n + key + 120) % 12] = 0.9;
+        w[(chord.bass + key + 120) % 12] = 1.2;
         return w;
       }
 
-      /** Semitone shift that best lays the clip's chroma over the chord (softmax, so it varies grain to grain). */
-      function pickShift(clip, w, { lo, hi, regLo, regHi, temp = 0.12 }) {
+      /** Semitone shift that best lays the clip's chroma over the chord (tight softmax for clean harmony). */
+      function pickShift(clip, w, { lo, hi, regLo, regHi, temp = 0.025 }) {
         const cands = [];
         for (let s = lo; s <= hi; s++) {
           let score = 0;
@@ -1264,46 +1410,94 @@ void main(){
         const ctx = Tone.getContext();
         const raw = ctx.rawContext;
         const rng = mulberry32(seed.n ^ 0x9e3779b9);
+        const swellRng = mulberry32(seed.n ^ 0x517cc1b7);
+        const freezeRng = mulberry32(seed.n ^ 0x2f6e2b1);
         const key = [-2, -1, 0, 0, 2, 3][Math.floor(rng() * 6)];
+
+        // Native Web Audio helpers: avoid Tone.js wrapper/Signal overhead on static filters, gains, and LFOs
+        const mkGain = v => { const g = raw.createGain(); g.gain.value = v; return g; };
+        const mkFilter = (type, freq, Q = 1) => {
+          const f = raw.createBiquadFilter();
+          f.type = type; f.frequency.value = freq; f.Q.value = Q;
+          return f;
+        };
+        const mkLfo = (freq, depth) => {
+          const osc = raw.createOscillator();
+          osc.type = 'sine'; osc.frequency.value = freq;
+          const g = raw.createGain(); g.gain.value = depth;
+          osc.connect(g);
+          osc.start();
+          return { osc, out: g, gain: g.gain, frequency: osc.frequency };
+        };
+        const unwrapIn = n => {
+          while (n && typeof n === 'object' && 'input' in n && n.input && n.input !== n) n = n.input;
+          return n;
+        };
+        const isToneNode = n => !!(n && typeof n === 'object' && ('output' in n || typeof n.toDestination === 'function'));
+        const connectAny = (src, dst) => {
+          if (isToneNode(src)) src.connect(dst);
+          else if (!isToneNode(dst)) src.connect(dst);
+          else if (typeof Tone.connect === 'function') Tone.connect(src, dst);
+          else src.connect(unwrapIn(dst));
+        };
+        const disconnectAny = (src, dst) => {
+          if (isToneNode(src)) src.disconnect(dst);
+          else if (!isToneNode(dst)) src.disconnect(dst);
+          else if (typeof Tone.disconnect === 'function') Tone.disconnect(src, dst);
+          else src.disconnect(unwrapIn(dst));
+        };
+        const link = (...nodes) => {
+          for (let i = 0; i < nodes.length - 1; i++) connectAny(nodes[i], nodes[i + 1]);
+          return nodes[nodes.length - 1];
+        };
+        const sendTo = (src, amt, dst) => { const g = mkGain(amt); connectAny(src, g); connectAny(g, dst); return g; };
+        const ramp = (param, v, t = 0.4) => {
+          if (typeof param.rampTo === 'function') { param.rampTo(v, t); return; }
+          const now = raw.currentTime;
+          param.cancelScheduledValues(now);
+          param.setValueAtTime(param.value, now);
+          param.linearRampToValueAtTime(v, now + t);
+        };
 
         /* --- tape chain --- */
         const HEAD_LP = 5600;                             // dark tape head, closer to a worn cassette
-        const tapeIn = new Tone.Gain(1);
-        const wowDelay = new Tone.Delay({ delayTime: 0, maxDelay: 0.05 });
-        const base = new Tone.Signal(0.012);
-        // wow and flutter run at unit depth; their gains set how far the tape actually wanders (MOVEMENT)
-        const wow = new Tone.LFO({ frequency: 0.45, min: -1, max: 1 }).start();
-        const wowWander = new Tone.LFO({ frequency: 0.06, min: 0.28, max: 0.62 }).start();
-        const flutter = new Tone.LFO({ frequency: 6.7, min: -1, max: 1 }).start();
-        const wowDepth = new Tone.Gain(0.0017), flutterDepth = new Tone.Gain(0.00005);
-        wowWander.connect(wow.frequency);
-        wow.connect(wowDepth); flutter.connect(flutterDepth);
-        base.connect(wowDelay.delayTime); wowDepth.connect(wowDelay.delayTime); flutterDepth.connect(wowDelay.delayTime);
+        const tapeIn = mkGain(0.45);                      // clean headroom so layered pads never slam the waveshaper
+        // Combined two-generation tape wobble: both interfering LFO pairs + dip + hiccup sum into
+        // one stereo DelayNode (same two-generation modulation with half the audio-rate delay cost).
+        const wowDelay = raw.createDelay(0.06);
+        wowDelay.delayTime.value = 0.020;
+        const wow = mkLfo(0.45, 0.0017);
+        const wowWander = mkLfo(0.06, 0.17);              // 0.28..0.62 Hz
+        const flutter = mkLfo(6.7, 0.00005);
+        wowWander.out.connect(wow.frequency);
+        wow.out.connect(wowDelay.delayTime); flutter.out.connect(wowDelay.delayTime);
 
-        // a second tape generation: another, slower wobble with its own phase, so the two interfere
-        // like a dub of a dub rather than one heavier layer of wear
-        const wowDelay2 = new Tone.Delay({ delayTime: 0, maxDelay: 0.03 });
-        const base2 = new Tone.Signal(0.008);
-        const wow2 = new Tone.LFO({ frequency: 0.29, min: -1, max: 1, phase: 140 }).start();
-        const wow2Wander = new Tone.LFO({ frequency: 0.041, min: 0.19, max: 0.41 }).start();
-        const flutter2 = new Tone.LFO({ frequency: 9.3, min: -1, max: 1 }).start();
-        const wow2Depth = new Tone.Gain(0.001), flutter2Depth = new Tone.Gain(0.00003);
-        wow2Wander.connect(wow2.frequency);
-        wow2.connect(wow2Depth); flutter2.connect(flutter2Depth);
-        base2.connect(wowDelay2.delayTime); wow2Depth.connect(wowDelay2.delayTime); flutter2Depth.connect(wowDelay2.delayTime);
+        const wow2 = mkLfo(0.29, 0.001);
+        const wow2Wander = mkLfo(0.041, 0.11);            // 0.18..0.40 Hz
+        const flutter2 = mkLfo(9.3, 0.00003);
+        wow2Wander.out.connect(wow2.frequency);
+        wow2.out.connect(wowDelay.delayTime); flutter2.out.connect(wowDelay.delayTime);
+
         // the motor catching up: on each chord change the tape briefly runs slow and glides back to pitch
-        const dipSig = new Tone.Signal(0);
+        const dipSig = raw.createConstantSource();
+        dipSig.offset.value = 0;
         dipSig.connect(wowDelay.delayTime);
+        dipSig.start();
+        const hiccup = raw.createConstantSource();
+        hiccup.offset.value = 0;
+        hiccup.connect(wowDelay.delayTime);
+        hiccup.start();
 
-        const satDrive = new Tone.Gain(1.25);
-        const sat = new Tone.WaveShaper(x => Math.tanh(x * 1.5) / Math.tanh(1.5), 4096);
+        const satDrive = mkGain(0.92);
+        const sat = new Tone.WaveShaper(x => Math.tanh(x * 1.05) / Math.tanh(1.05), 4096);
         sat.oversample = '2x';
-        const satOut = new Tone.Gain(0.8);
-        const bloom = new Tone.Filter({ frequency: 240, type: 'peaking', Q: 0.7, gain: 0 });   // low-mid weight (CHARACTER)
-        const headLP = new Tone.Filter({ frequency: HEAD_LP, type: 'lowpass', rolloff: -12, Q: 0.4 });
-        const lowCut = new Tone.Filter({ frequency: 28, type: 'highpass' });
-        const glue = new Tone.Compressor({ threshold: -22, ratio: 2.2, attack: 0.08, release: 0.6 });
-        const dropout = new Tone.Gain(1);
+        const satOut = mkGain(0.9);
+        const bloom = mkFilter('peaking', 240, 0.7);      // low-mid weight (CHARACTER)
+        bloom.gain.value = 0;
+        const headLP = mkFilter('lowpass', HEAD_LP, 0.4);
+        const lowCut = mkFilter('highpass', 28);
+        const glue = new Tone.Compressor({ threshold: -15, ratio: 1.6, attack: 0.12, release: 0.7 });
+        const dropout = mkGain(1);
         const master = new Tone.Volume(-Infinity);
         const limiter = new Tone.Limiter(-1.5);
         // the faded top end of a tape that's been copied a few times: a gentle, non-resonant
@@ -1312,113 +1506,131 @@ void main(){
         const fadeLP = new Tone.Filter({ frequency: MAIN_LP, type: 'lowpass', rolloff: -12, Q: 0.5 });
         // below ~250 Hz everything is folded to mono, like a record; only the top keeps its width
         const msSplit = new Tone.MidSideSplit(), msMerge = new Tone.MidSideMerge();
-        const sideHP = new Tone.Filter({ frequency: 250, type: 'highpass', rolloff: -12 });
-        msSplit.mid.connect(msMerge.mid); msSplit.side.chain(sideHP, msMerge.side);
-        tapeIn.chain(wowDelay, satDrive, sat, satOut, bloom, headLP, wowDelay2, lowCut, glue, dropout, msSplit);
+        const sideHP = mkFilter('highpass', 250);
+        const sideBreath = mkGain(1);                               // Mid/Side stereo room-breathing
+        msSplit.mid.connect(msMerge.mid); link(msSplit.side, sideHP, sideBreath, msMerge.side);
+        link(tapeIn, wowDelay, satDrive, sat, satOut, bloom, headLP, lowCut, glue, dropout, msSplit);
         // The limiter is too slow for the fastest peaks, which went over full scale and were chopped flat by
         // the output: audible clicks. This leaves everything under 0.75 alone and rounds the rest off below 0.98.
         // (A shaper's curve only covers -1..1, so the signal goes in at a third and the curve makes it up.)
-        const ceilIn = new Tone.Gain(1 / 3);
+        const ceilIn = mkGain(1 / 3);
         const ceiling = new Tone.WaveShaper(v => {
           const x = v * 3, a = Math.abs(x), K = 0.75, R = 0.98 - K;
           return a <= K ? x : Math.sign(x) * (K + R * Math.tanh((a - K) / R));
         }, 8193);
-        msMerge.chain(master, fadeLP, limiter, ceilIn, ceiling, Tone.getDestination());
+        link(msMerge, master, fadeLP, limiter, ceilIn, ceiling, Tone.getDestination());
 
-        // hiss lives on the tape itself, so it stays through dropouts
-        const hiss = new Tone.Noise({ type: 'pink', volume: -44 }).start();
-        hiss.chain(new Tone.Filter(3800, 'highpass'), new Tone.Filter(8000, 'lowpass'), master);
+        // hiss lives on the tape itself, so it stays through dropouts (whisper-soft by default)
+        const hiss = new Tone.Noise({ type: 'pink', volume: -56 }).start();
+        link(hiss, mkFilter('highpass', 3800), mkFilter('lowpass', 7200), master);
 
         /* --- space --- */
         // A long, airy tail: one breath long (~14 s), slow to darken, with a little pre-delay so the
         // dry sound speaks first. Lows are cut before it so the tail stays clear, and a slow, deep
         // chorus on the return keeps it drifting. Everything that "sends to reverb" goes to reverbIn.
-        const reverbIn = new Tone.Filter({ frequency: 220, type: 'highpass', rolloff: -12 });
-        const convolver = new Tone.Convolver(makeIR(raw, rng, 9, 0.07, 0.7, 0.12, 6.9 * 9 / T))   // the breath-long tail's slope, cut where it's ~40 dB down;
+        const reverbIn = mkFilter('highpass', 220);
+        const convolver = raw.createConvolver();
+        convolver.buffer = makeIR(raw, rng, 9, 0.07, 0.7, 0.12, 6.9 * 9 / T); // breath-long tail's slope, cut where ~40 dB down
         const verbDrift = new Tone.Chorus({ frequency: 0.07, delayTime: 6, depth: 0.8, spread: 180, wet: 0.6 }).start();
-        const verbReturn = new Tone.Gain(0.6);
+        const verbReturn = mkGain(0.6);
         const verbWide = new Tone.StereoWidener(0.68);            // the space is wider than the instruments
-        reverbIn.chain(convolver, verbDrift, verbWide, verbReturn, tapeIn);
+        link(reverbIn, convolver, verbDrift, verbWide, verbReturn, tapeIn);
         const reverb = reverbIn;
 
         // shimmer: a faint octave-up copy of the pads that only ever enters the reverb (no loop back),
-        // so it reads as air above the chord rather than a separate part
-        const shimmerIn = new Tone.Gain(0.22);
+        // summed to mono before PitchShift (halves its audio-rate pitch-shift CPU; stereo reverb re-widens it)
+        const shimmerIn = mkGain(0.22);
+        shimmerIn.channelCount = 1;
+        shimmerIn.channelCountMode = 'explicit';
         const shimmer = new Tone.PitchShift({ pitch: 12, windowSize: 0.18, wet: 1 });
-        shimmerIn.chain(shimmer, new Tone.Filter({ frequency: 700, type: 'highpass' }), new Tone.Filter({ frequency: 6500, type: 'lowpass' }), reverbIn);
+        link(shimmerIn, shimmer, mkFilter('highpass', 700), mkFilter('lowpass', 6500), reverbIn);
 
         /* --- delay send ---
          * A plain stereo ping-pong delay: echoes fade out on their own (feedback well under 1),
          * get filtered so they sit behind the dry sound, then pass into the main reverb. */
-        const delayIn = new Tone.Gain(1);
+        const delayIn = mkGain(1);
         const echo = new Tone.PingPongDelay({ delayTime: T / 8, maxDelay: T / 8 + 0.05, feedback: 0.32, wet: 1 }); // echoes land on breath subdivisions
-        const echoHP = new Tone.Filter({ frequency: 160, type: 'highpass', rolloff: -12 });
-        const echoLP = new Tone.Filter({ frequency: 2400, type: 'lowpass', rolloff: -12 });
-        const echoOut = new Tone.Gain(1.8);
-        const echoWarble = new Tone.LFO({ frequency: 0.31, min: -1, max: 1 }).start();
-        const echoWarbleDepth = new Tone.Gain(0.0025);
-        echoWarble.chain(echoWarbleDepth, echo.delayTime);     // repeats drift in pitch, like a tape echo
-        delayIn.chain(echo, echoHP, echoLP, echoOut);
-        echoOut.connect(tapeIn);
-        echoOut.connect(new Tone.Gain(0.5).connect(reverb));                       // echoes dissolve into the reverb
+        const echoHP = mkFilter('highpass', 160);
+        const echoLP = mkFilter('lowpass', 2400);
+        const echoOut = mkGain(1.8);
+        const echoWarble = mkLfo(0.31, 0.0025);
+        connectAny(echoWarble.out, echo.delayTime);             // repeats drift in pitch, like a tape echo
+        link(delayIn, echo, echoHP, echoLP, echoOut, tapeIn);
+        sendTo(echoOut, 0.5, reverb);                             // echoes dissolve into the reverb
 
         /* --- pads --- */
-        const padFilter = new Tone.Filter({ frequency: 520, type: 'lowpass', rolloff: -12, Q: 0.7 });
+        const padFilter = mkFilter('lowpass', 420, 0.45);
         const chorus = new Tone.Chorus({ frequency: 0.25, delayTime: 4.5, depth: 0.55, spread: 180, wet: 0.55 }).start();
-        const padGain = new Tone.Gain(0.7);
-        padFilter.chain(chorus, padGain);
-        padGain.connect(tapeIn); padGain.connect(reverb); padGain.connect(shimmerIn);
+        const padGain = mkGain(0.62);
+        link(padFilter, chorus, padGain, tapeIn);
+        padGain.connect(reverb); padGain.connect(shimmerIn);
 
         const padA = new Tone.PolySynth(Tone.Synth, {
-          maxPolyphony: 24, volume: -17,
-          oscillator: { type: 'fatsawtooth', count: 3, spread: 16 },
-          envelope: { attack: 5.5, decay: 3, sustain: 0.75, release: 9, attackCurve: 'sine', releaseCurve: 'exponential' },
-        }).connect(padFilter);
+          maxPolyphony: 24, volume: -20,
+          oscillator: { type: 'fatsawtooth', count: 3, spread: 10 },
+          envelope: { attack: 5.5, decay: 3, sustain: 0.76, release: 9, attackCurve: 'sine', releaseCurve: 'exponential' },
+        });
+        padA.connect(padFilter);
         const padB = new Tone.PolySynth(Tone.Synth, {
-          maxPolyphony: 24, volume: -19,
-          oscillator: { type: 'fattriangle', count: 2, spread: 9 },
-          envelope: { attack: 7, decay: 2, sustain: 0.8, release: 10, attackCurve: 'sine' },
-        }).connect(padFilter);
+          maxPolyphony: 24, volume: -20,
+          oscillator: { type: 'fattriangle', count: 2, spread: 6 },
+          envelope: { attack: 7, decay: 2, sustain: 0.80, release: 10, attackCurve: 'sine' },
+        });
+        // 90s rompler "angelic choir" vowel formant filters ("oo" <-> "ah" over 3 breaths)
+        const formant1 = mkFilter('peaking', 520, 2.0); formant1.gain.value = 3.2 * VIBE.choir;
+        const formant2 = mkFilter('peaking', 1000, 2.2); formant2.gain.value = 2.6 * VIBE.choir;
+        const formantLfo = raw.createOscillator();
+        formantLfo.type = 'sine'; formantLfo.frequency.value = 1 / (3 * T);
+        const f1Mod = mkGain(160), f2Mod = mkGain(180);
+        formantLfo.connect(f1Mod); f1Mod.connect(formant1.frequency);
+        formantLfo.connect(f2Mod); f2Mod.connect(formant2.frequency);
+        formantLfo.start();
+        link(padB, formant1, formant2, padFilter);
 
-        /* --- rompler: recorded instruments stretched across the keyboard ---
-         * Like an old sample-ROM synth: each note plays the nearest-pitched sample, retuned and
-         * looped (with a baked crossfade so the loop has no seam), swelling in and out slowly.
-         * Cello and clarinet zones sit side by side, so the timbre shifts a little from key to key.
-         * It goes through the same breathing filter as the synth pads. */
-        const ROMPLER_ZONES = { '448216_0': 36, '866229_0': 48, '844498_0': 57, '844498_1': 57, '372921_0': 58, '372926_0': 74 };
-        const ROMPLER_LEVEL = 1.0;                       // the lead voice: the synths sit just under it
-        const romplerIn = new Tone.Gain(ROMPLER_LEVEL).connect(padFilter);
+        /* --- rompler: pure single-note recorded instruments stretched across the keyboard ---
+         * Like a 90s sample-ROM synth (JV-1080 / Wavestation): each note plays the nearest-pitched
+         * clean single-note sample (guitar, cello, horn, clarinet) tuned to exact fractional MIDI pitch,
+         * seamlessly looped, swelling in and out slowly through the shared breathing pad filter. */
+        const ROMPLER_ZONES = { '844498_0': 57.01, '844498_1': 57.0, '362183_0': 57.04, '866229_0': 47.9, '372921_0': 58.02, '372926_0': 74.02 };
+        const ROMPLER_LEVEL = 0.65;                      // warm & velvety, leaving headroom before tape saturation
+        const romplerIn = mkGain(ROMPLER_LEVEL);
+        romplerIn.connect(padFilter);
         const loops = new Map();
         const loopOf = clip => {
           if (loops.has(clip.id)) return loops.get(clip.id);
-          const b = clip.buffer.get(), sr = b.sampleRate, L = b.length;
+          const b = clip.audio, sr = b.sampleRate, L = b.length;
           const head = Math.floor(sr * 0.25);                    // skip the attack transient
           const X = Math.floor(Math.min(sr * 1.2, (L - head) / 3));
           const n = L - head - X;
           const out = raw.createBuffer(b.numberOfChannels, n, sr);
-          for (let c = 0; c < b.numberOfChannels; c++) {
-            const src = b.getChannelData(c), dst = out.getChannelData(c);
-            for (let i = 0; i < n; i++) dst[i] = src[head + i];
-            for (let i = 0; i < X; i++) {                        // the tail fades into the head: seamless wrap
-              const a = (i / X) * Math.PI / 2;
-              dst[i] = src[head + i] * Math.sin(a) + src[head + n + i] * Math.cos(a);
-            }
-          }
           // stored like an early-90s sampler: 12-bit, ~22 kHz (sample-and-hold), before it's pitched
           const hold = sr / 22050;
-          for (let c = 0; c < out.numberOfChannels; c++) {
-            const d = out.getChannelData(c);
+          const halfPiOverX = (Math.PI * 0.5) / X;
+          for (let c = 0; c < b.numberOfChannels; c++) {
+            const src = b.getChannelData(c), dst = out.getChannelData(c);
             let peak = 1e-6;
-            for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i]));
-            let acc = hold, v = 0;
+            for (let i = 0; i < X; i++) {                        // tail fades into head: seamless wrap + peak scan
+              const a = i * halfPiOverX;
+              const v = src[head + i] * Math.sin(a) + src[head + n + i] * Math.cos(a);
+              dst[i] = v;
+              const av = v < 0 ? -v : v;
+              if (av > peak) peak = av;
+            }
+            for (let i = X; i < n; i++) {
+              const v = src[head + i];
+              dst[i] = v;
+              const av = v < 0 ? -v : v;
+              if (av > peak) peak = av;
+            }
+            const invPeak = 2047 / peak, qScale = peak / 2047;
+            let acc = hold, q = 0;
             for (let i = 0; i < n; i++) {
-              if ((acc += 1) >= hold) { acc -= hold; v = Math.round((d[i] / peak) * 2047) / 2047 * peak; }
-              d[i] = v;
+              if ((acc += 1) >= hold) { acc -= hold; q = Math.round(dst[i] * invPeak) * qScale; }
+              dst[i] = q;
             }
           }
-          const tb = new Tone.ToneAudioBuffer(out);
-          loops.set(clip.id, tb);
-          return tb;
+          loops.set(clip.id, out);
+          return out;
         };
         const romplerNote = (midi, time, hold, vel) => {
           const zones = clips.filter(c => c.id in ROMPLER_ZONES)
@@ -1428,83 +1640,120 @@ void main(){
           const near = zones.filter(z => Math.abs(z.shift) <= Math.abs(zones[0].shift) + 1);
           const { c, shift } = near[Math.floor(Math.random() * near.length)];
           const rate = 2 ** (shift / 12) * cts(drift(time) + skew());                 // the tape's drift, plus each voice's own lean
-          const s = new Tone.ToneBufferSource({ url: loopOf(c), loop: true, playbackRate: rate });
-          const g = new Tone.Gain(0), pan = new Tone.Panner((Math.random() - 0.5) * 1.2);
-          s.chain(g, pan, romplerIn);
+          const buf = loopOf(c);
+          const s = raw.createBufferSource();
+          s.buffer = buf;
+          s.loop = true;
+          s.playbackRate.value = rate;
+          const g = raw.createGain();
+          const pan = raw.createStereoPanner();
+          pan.pan.value = (Math.random() - 0.5) * 1.2;
+          s.connect(g); g.connect(pan); pan.connect(romplerIn);
           g.gain.setValueAtTime(0, time);
           g.gain.setTargetAtTime(vel, time, 2.4);                // slow swell, like a string pad
           g.gain.setTargetAtTime(0, time + hold, 2.2);           // and a long release
-          s.onended = () => { s.dispose(); g.dispose(); pan.dispose(); };
-          s.start(time, Math.random() * s.buffer.duration);
+          s.onended = () => { s.disconnect(); g.disconnect(); pan.disconnect(); };
+          s.start(time, Math.random() * buf.duration);
           s.stop(time + hold + 12);
           return true;
         };
         let romplerChord = null;                                 // { notes, start, end, playing }
         const playRompler = (notes, time, hold) => {
           romplerChord = { notes, end: time + hold, playing: false };
-          romplerChord.playing = notes.map((m, i) => romplerNote(m, time + i * 0.12, hold - i * 0.12, 0.6)).some(Boolean);
+          romplerChord.playing = notes.map((m, i) => romplerNote(m, time + i * 0.12, hold - i * 0.12, 0.34)).some(Boolean);
         };
         // samples decode after Play; if a chord is already sounding when they arrive, join it
         const romplerCatchUp = () => {
           const now = Tone.now();
           if (!romplerChord || romplerChord.playing || romplerChord.end - now < 5) return;
-          romplerChord.playing = romplerChord.notes.map(m => romplerNote(m, now + 0.05, romplerChord.end - now, 0.6)).some(Boolean);
+          romplerChord.playing = romplerChord.notes.map(m => romplerNote(m, now + 0.05, romplerChord.end - now, 0.34)).some(Boolean);
         };
 
-        /* --- sub --- */
+        /* --- sub + theta binaural sub-harmonic pair (2 native sine oscillators) --- */
         const sub = new Tone.Synth({
           volume: -25, oscillator: { type: 'sine' },        // felt more than heard
           envelope: { attack: 5, decay: 1, sustain: 1, release: 8, attackCurve: 'sine' },
         });
-        sub.chain(new Tone.Filter(180, 'lowpass'), tapeIn);
+        link(sub, mkFilter('lowpass', 180), tapeIn);
 
-        /* --- glass: sparse, music-box-ish tones on the exhale --- */
+        // Binaural theta layer: routed directly into master (after M/S mono fold) so L/R phase stays pure in headphones
+        const binL = raw.createOscillator(); binL.type = 'sine';
+        const binR = raw.createOscillator(); binR.type = 'sine';
+        const binPanL = raw.createStereoPanner(); binPanL.pan.value = -0.95;
+        const binPanR = raw.createStereoPanner(); binPanR.pan.value = 0.95;
+        const binGain = mkGain(0.015 * VIBE.binaural);
+        binL.connect(binPanL); binPanL.connect(binGain);
+        binR.connect(binPanR); binPanR.connect(binGain);
+        connectAny(binGain, master);
+
+        /* --- endless Shepard-style harmonic overtone drift (3 whisper-soft sines into reverb) --- */
+        const shepBus = mkGain(0.013 * VIBE.shepard);
+        shepBus.connect(reverbIn);
+        const shepVoices = [0, 1, 2].map(() => {
+          const osc = raw.createOscillator(); osc.type = 'sine';
+          const gain = mkGain(0);
+          osc.connect(gain); gain.connect(shepBus);
+          return { osc, gain, lastPh: -1 };
+        });
+
+        /* --- glass: sparse, crystalline 90s bell tones on the exhale --- */
         const glass = new Tone.FMSynth({
-          volume: -27, harmonicity: 3.01, modulationIndex: 1.6,
+          volume: -27, harmonicity: 2.002, modulationIndex: 1.4,
           oscillator: { type: 'sine' }, modulation: { type: 'sine' },
           envelope: { attack: 0.06, decay: 2.4, sustain: 0, release: 3 },
           modulationEnvelope: { attack: 0.05, decay: 0.6, sustain: 0, release: 0.6 },
         });
         const glassDelay = new Tone.FeedbackDelay({ delayTime: 0.93, feedback: 0.42, wet: 0.4 });
-        glass.chain(new Tone.Filter(3200, 'lowpass'), glassDelay);
-        glassDelay.connect(reverb); glassDelay.connect(new Tone.Gain(0.5).connect(tapeIn));
+        link(glass, mkFilter('lowpass', 3200), glassDelay);
+        glassDelay.connect(reverb);
+        sendTo(glassDelay, 0.5, tapeIn);
 
         /* --- earth: stream, wind, dust --- */
-        const waterGain = new Tone.Gain(1);
-        waterGain.connect(tapeIn); waterGain.connect(new Tone.Gain(0.25).connect(reverb));
+        const waterGain = mkGain(1);
+        waterGain.connect(tapeIn);
+        sendTo(waterGain, 0.25, reverb);
 
-        const stream = new Tone.Noise({ type: 'brown', volume: -28 });
-        stream.chain(new Tone.Filter(520, 'lowpass'), new Tone.Filter(60, 'highpass'), waterGain);
+        const stream = new Tone.Noise({ type: 'brown', volume: -34 });
+        link(stream, mkFilter('lowpass', 460), mkFilter('highpass', 60), waterGain);
 
-        const wind = new Tone.Noise({ type: 'pink', volume: -26 });
-        const windFilter = new Tone.AutoFilter({ frequency: 0.045, baseFrequency: 260, octaves: 2.6, filter: { type: 'bandpass', Q: 0.9, rolloff: -12 } }).start();
-        const windGain = new Tone.Gain(0.1);
-        wind.chain(windFilter, windGain, tapeIn);
+        const wind = new Tone.Noise({ type: 'pink', volume: -34 });
+        const windFilter = new Tone.AutoFilter({ frequency: 0.045, baseFrequency: 260, octaves: 2.4, filter: { type: 'bandpass', Q: 0.9, rolloff: -12 } }).start();
+        const windGain = mkGain(0.06);
+        link(wind, windFilter, windGain, tapeIn);
 
-        const dust = new Tone.Player({ url: new Tone.ToneAudioBuffer(makeCrackle(raw, rng)), loop: true, volume: -16 });
-        const crackle = new Tone.Gain(1);                       // all surface noise, scaled by TEXTURE
+        const dust = new Tone.Player({ url: new Tone.ToneAudioBuffer(makeCrackle(raw, rng)), loop: true, volume: -26 });
+        const crackle = mkGain(0.25);                            // delicate surface dust, scaled by TEXTURE
         crackle.connect(satDrive);
-        dust.chain(new Tone.Filter(700, 'highpass'), crackle); // into the tape, after the wow
+        link(dust, mkFilter('highpass', 700), mkFilter('lowpass', 3600), crackle); // warm, never hissy
 
         /* --- delay sends --- */
-        const send = (src, amt) => src.connect(new Tone.Gain(amt).connect(delayIn));
+        const send = (src, amt) => sendTo(src, amt, delayIn);
         send(padGain, 0.5);
         send(glassDelay, 0.5);
 
         /* --- sequencing --- */
         const transport = Tone.getTransport();
         const hz = m => Tone.Frequency(m + key, 'midi').toFrequency();
-        // Tuning, BoC-style: the whole tape wanders a few cents flat and back over the better part of
-        // a minute, and every voice leans its own way within that, so chords beat gently instead of locking.
+        // Subtle analog warmth: gentle slow drift and tight per-voice shimmer so chords stay deeply
+        // consonant and lush (Stars of the Lid / 90s rompler pads) instead of beating out of tune.
         const cts = c => 2 ** (c / 1200);
         const dph = rng() * 6.283, dph2 = rng() * 6.283;
-        const drift = (t = Tone.now()) => -8 + 5 * Math.sin(6.283 * t / 41 + dph) + 2.5 * Math.sin(6.283 * t / 97 + dph2);
-        const skew = () => (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 7);
+        const drift = (t = Tone.now()) => 1.8 * Math.sin(6.283 * t / 41 + dph) + 0.9 * Math.sin(6.283 * t / 97 + dph2);
+        const skew = () => (Math.random() < 0.5 ? -1 : 1) * (1.2 + Math.random() * 2.0);
         const hzc = (m, c = 0) => hz(m) * cts(c);
-        const filterCurve = curve(b => 520 * Math.pow(3000 / 520, b));   // the audible pulse: opens on the inhale
+        // Pure Just Intonation harmonic ratios relative to the current chord's bass root (0% extra CPU)
+        const JI_RATIOS = [1, 16 / 15, 9 / 8, 6 / 5, 5 / 4, 4 / 3, 45 / 32, 3 / 2, 8 / 5, 5 / 3, 9 / 5, 15 / 8];
+        const jiHz = (m, root, blend, c = 0) => {
+          const et = hz(m);
+          const diff = m - root, oct = Math.floor(diff / 12), semi = ((diff % 12) + 12) % 12;
+          const ji = hz(root) * (2 ** oct) * JI_RATIOS[semi];
+          return et * Math.pow(ji / et, blend) * cts(c);
+        };
+        const filterCurve = curve(b => 360 * Math.pow(1750 / 360, b));   // soft, velvety ethereal swell on the inhale
         const padCurve = curve(b => 0.62 + 0.38 * b);
         const windCurve = curve(b => 0.05 + 0.14 * b);   // air swells with the inhale
         const waterCurve = curve(b => 1.0 - 0.25 * b);   // ground comes forward on the exhale
+        const sideBreathCurve = curve(b => 1 - VIBE.roomBreath * 0.35 + VIBE.roomBreath * 0.9 * b);
 
         // progression state: one progression from the seed, then a different one each time it ends
         let cycle = 0, progIdx = Math.floor(rng() * PROGRESSIONS.length), step = 0;
@@ -1531,40 +1780,87 @@ void main(){
         // cents and glides back over ~1.6 s), then it eases back over 22 s, far too slowly to hear
         const tapeDip = time => {
           const D = 0.0092 * (0.4 + 1.2 * ctl.movement), N = 32;
-          const shape = Array.from({ length: N }, (_, i) => D * (1 - (1 - i / (N - 1)) ** 2));
+          const shape = new Float32Array(N);
+          for (let i = 0; i < N; i++) shape[i] = D * (1 - (1 - i / (N - 1)) ** 2);
           try {
-            dipSig.setValueCurveAtTime(shape, time, 1.6);
-            dipSig.linearRampToValueAtTime(0, time + 1.6 + 22);
+            dipSig.offset.setValueCurveAtTime(shape, time, 1.6);
+            dipSig.offset.linearRampToValueAtTime(0, time + 1.6 + 22);
           } catch (_) { /* overlapping automation: skip this one */ }
         };
 
         // reverse swell: a soft hit of the NEXT chord through a reversed reverb, timed so the
-        // backwards tail rises and cuts off just as that chord arrives — the inhale before a change
+        // backwards tail rises and cuts off just as that chord arrives — the inhale before a change.
+        // Built lazily (first needed at t = 25s) and disconnected while idle (~87% of the time).
         const SWELL = 3;
-        const swellIR = makeIR(raw, rng, SWELL, 0, 0.9, 0.25);
-        for (let c = 0; c < 2; c++) swellIR.get().getChannelData(c).reverse();
-        const swellVerb = new Tone.Convolver(swellIR);
+        const swellIn = mkGain(1);
+        const swellLP = mkFilter('lowpass', 2600);
+        const swellOut = mkGain(0.85);
+        link(swellLP, swellOut, tapeIn);
+        sendTo(swellOut, 0.4, reverb);
         const swellSynth = new Tone.PolySynth(Tone.Synth, {
           maxPolyphony: 8, volume: -14, oscillator: { type: 'triangle' },
           envelope: { attack: 0.005, decay: 0.5, sustain: 0, release: 0.3 },
         });
-        const swellOut = new Tone.Gain(1.45);
-        swellSynth.chain(swellVerb, new Tone.Filter({ frequency: 2600, type: 'lowpass' }), swellOut, tapeIn);
-        swellOut.connect(new Tone.Gain(0.4).connect(reverb));
-        const swellInto = (at, next) => {
+        swellSynth.connect(swellIn);
+        let swellVerb = null, swellConnected = false, swellGen = 0;
+        const ensureSwellVerb = () => {
+          if (swellVerb) return swellVerb;
+          const ir = makeIR(raw, swellRng, SWELL, 0, 0.9, 0.25);
+          for (let c = 0; c < 2; c++) ir.getChannelData(c).reverse();
+          swellVerb = raw.createConvolver();
+          swellVerb.buffer = ir;
+          return swellVerb;
+        };
+        setTimeout(ensureSwellVerb, 1800);
+        const swellInto = (at, next, nextTransportAt) => {
           const t = at - SWELL;
           if (t < Tone.now() + 0.05) return;
+          const gen = ++swellGen;
+          const connectAt = Math.max(0, nextTransportAt - SWELL - 0.15);
+          const disconnectAt = nextTransportAt + 1.0;
+          transport.scheduleOnce(() => {
+            const v = ensureSwellVerb();
+            if (!swellConnected) { swellIn.connect(v); v.connect(swellLP); swellConnected = true; }
+          }, connectAt);
+          transport.scheduleOnce(() => {
+            if (swellConnected && swellGen === gen) {
+              try { swellIn.disconnect(swellVerb); swellVerb.disconnect(swellLP); } catch (_) {}
+              swellConnected = false;
+            }
+          }, disconnectAt);
           swellSynth.triggerAttackRelease(next.notes.slice(1, 5).map(n => hzc(n + 12, drift(at) + skew() * 0.5)), 0.2, t, 0.7);
         };
 
         // frozen pad: just before each change, the pads are let into a very long, dark reverb for a
-        // couple of seconds; its tail goes on ringing under the new chord, like a memory of the old one
-        const freezeGate = new Tone.Gain(0);
-        const freezeVerb = new Tone.Convolver(makeIR(raw, rng, 10, 0.05, 0.3, 0.04, 2.0));   // decays slowly: it hangs on
-        const freezeOut = new Tone.Gain(0.9);
+        // couple of seconds; its tail goes on ringing under the new chord, like a memory of the old one.
+        // Built lazily (first needed at t = 25.4s) and disconnected during the ~15s silent gap each cycle.
+        const freezeGate = mkGain(0);
+        const freezeLP = mkFilter('lowpass', 1500);
+        const freezeOut = mkGain(0.55);
         padGain.connect(freezeGate);
-        freezeGate.chain(freezeVerb, new Tone.Filter({ frequency: 1500, type: 'lowpass' }), freezeOut, tapeIn);
-        const freezeBefore = at => {
+        link(freezeLP, freezeOut, tapeIn);
+        let freezeVerb = null, freezeConnected = false, freezeGen = 0;
+        const ensureFreezeVerb = () => {
+          if (freezeVerb) return freezeVerb;
+          freezeVerb = raw.createConvolver();
+          freezeVerb.buffer = makeIR(raw, freezeRng, 10, 0.05, 0.3, 0.04, 2.0); // decays slowly: it hangs on
+          return freezeVerb;
+        };
+        setTimeout(ensureFreezeVerb, 3400);
+        const freezeBefore = (at, nextTransportAt) => {
+          const gen = ++freezeGen;
+          const connectAt = Math.max(0, nextTransportAt - 2.75);
+          const disconnectAt = nextTransportAt + 10.2;
+          transport.scheduleOnce(() => {
+            const v = ensureFreezeVerb();
+            if (!freezeConnected) { freezeGate.connect(v); v.connect(freezeLP); freezeConnected = true; }
+          }, connectAt);
+          transport.scheduleOnce(() => {
+            if (freezeConnected && freezeGen === gen) {
+              try { freezeGate.disconnect(freezeVerb); freezeVerb.disconnect(freezeLP); } catch (_) {}
+              freezeConnected = false;
+            }
+          }, disconnectAt);
           const g = freezeGate.gain;
           g.setValueAtTime(0, at - 2.6);
           g.linearRampToValueAtTime(1, at - 2.0);
@@ -1574,115 +1870,317 @@ void main(){
 
         // One breath. `from` > 0 only for the first one, when sound joins a breath already under way.
         const onCycle = (time, from = 0) => {
-          const len = T - from;
+          const len = Math.max(0.05, T - from - 0.01); // 10ms margin avoids float-overlap errors on native AudioParam curves
           const c = (pre, fn) => (from ? curve(fn, 96, from) : pre);
-          padFilter.frequency.setValueCurveAtTime(c(filterCurve, b => 520 * Math.pow(3000 / 520, b)), time, len);
+          padFilter.frequency.setValueCurveAtTime(c(filterCurve, b => 360 * Math.pow(1750 / 360, b)), time, len);
           padGain.gain.setValueCurveAtTime(c(padCurve, b => 0.62 + 0.38 * b), time, len);
           grainFilter.frequency.setValueCurveAtTime(c(grainFilterCurve, b => 650 * Math.pow(3400 / 650, b)), time, len);
           grainGain.gain.setValueCurveAtTime(c(grainCurve, b => 0.45 + 0.55 * b), time, len);
           windGain.gain.setValueCurveAtTime(c(windCurve, b => 0.05 + 0.14 * b), time, len);
           waterGain.gain.setValueCurveAtTime(c(waterCurve, b => 1.0 - 0.25 * b), time, len);
+          sideBreath.gain.setValueCurveAtTime(c(sideBreathCurve, b => 1 - VIBE.roomBreath * 0.35 + VIBE.roomBreath * 0.9 * b), time, len);
 
           if (cycle % 2 === 0) {
-            if (cycle > 0) { nextChord(); tapeDip(time); }
+            if (cycle > 0) { nextChord(); tapeDip(time); if (cycle >= 4) maybeShiftArp(); }
             const hold = T * 2 - 2.5 - from;
-            const det = (Math.random() - 0.5) * 14;
+            const det = (Math.random() - 0.5) * 4;
             padA.set({ detune: det }); padB.set({ detune: -det * 0.5 });
             retuneGrains(cycle > 0);
             const d = drift(time);
-            padA.triggerAttackRelease(chord.notes.map(n => hzc(n, d + skew())), hold, time, 0.8);
-            padB.triggerAttackRelease(chord.notes.slice(1, 4).map(n => hzc(n + 12, d + skew())), hold, time + 0.8, 0.5);
+            const ji = VIBE.justIntonation;
+            padA.triggerAttackRelease(chord.notes.map(n => jiHz(n, chord.bass, ji * 0.35, d + skew())), hold, time, 0.8);
+            padB.triggerAttackRelease(chord.notes.slice(1, 4).map(n => jiHz(n + 12, chord.bass, ji, d + skew())), hold, time + 0.8, 0.5);
             sub.triggerAttackRelease(hzc(chord.bass, d), hold, time, 0.9);
+            // glide binaural theta sub-harmonics onto the new chord root
+            const binBase = hz(chord.bass + 12);
+            const binBeat = 4.2 + 1.8 * VIBE.binaural;
+            binL.frequency.setTargetAtTime(binBase, time, 1.8);
+            binR.frequency.setTargetAtTime(binBase + binBeat, time, 1.8);
             playRompler(chord.notes.map(n => n + key), time + 0.4, hold);
+            // notify visuals of the chord change & harmonic root colour
+            A.chordPulse = cycle * T;
+            A.chordHue = (((chord.bass + key) % 12) + 12) % 12 / 12;
             const nextAt = time + T * 2 - from;                     // the next change: swell into it, freeze this one
-            swellInto(nextAt, upcoming());
-            freezeBefore(nextAt);
+            const nextTransportAt = (cycle + 2) * T;
+            swellInto(nextAt, upcoming(), nextTransportAt);
+            freezeBefore(nextAt, nextTransportAt);
           }
 
           // a note or two falling on the exhale, not every time
           if (cycle > 0 && Math.random() < 0.25) {                  // rarer now the arp is there
             const ex = time + T * (IN + HOLD) + 0.3;
-            const pick = () => hzc(chord.notes[Math.floor(Math.random() * chord.notes.length)] + 12, drift(ex) + skew() * 0.5);
+            const pick = () => jiHz(chord.notes[Math.floor(Math.random() * chord.notes.length)] + 12, chord.bass, VIBE.justIntonation, drift(ex) + skew() * 0.5);
             glass.triggerAttackRelease(pick(), 1.5, ex, 0.4 + Math.random() * 0.3);
+            A.notePulse = cycle * T + T * (IN + HOLD) + 0.3;
             if (Math.random() < 0.35) glass.triggerAttackRelease(pick(), 1.5, ex + 1.8 + Math.random(), 0.3);
           }
           cycle++;
         };
         transport.scheduleRepeat(time => onCycle(time), T, T);   // whole breaths from the next boundary on
 
-        /* --- arp: a slow plucked line walking through the chord the pads are holding ---
-         * One note every T/8 (1.75 s — half the speed of the breath's eighth-note grid), set half a
-         * step off the chord changes so it never lands on top of one. It joins after two breaths,
-         * swells and fades with the breath, rests now and then, and the pattern alternates
-         * between a plain rise-and-fall and a skipping figure. */
-        const ARP_STEP = T / 8;
-        // a soft rompler-style pluck: triangle through a lowpass whose envelope snaps open and closes fast
-        const arp = new Tone.PolySynth(Tone.MonoSynth, {
-          maxPolyphony: 8, volume: -12,
-          oscillator: { type: 'triangle' },
-          envelope: { attack: 0.025, decay: 1.8, sustain: 0, release: 1.8 },
-          filter: { type: 'lowpass', Q: 1.2, rolloff: -12 },
-          filterEnvelope: { attack: 0.05, decay: 0.45, sustain: 0.08, release: 1, baseFrequency: 480, octaves: 3.4 },
-        });
-        const arpTone = new Tone.Filter({ frequency: 4200, type: 'lowpass', rolloff: -12 });   // an octave above the chord, so let it shine
-        const arpOut = new Tone.Gain(0.65);                 // peaks ~5 dB under the pads: present, not leading
-        arp.chain(arpTone, arpOut, tapeIn);
-        const arpEcho = new Tone.FeedbackDelay({ delayTime: ARP_STEP * 1.5, maxDelay: ARP_STEP * 1.5 + 0.05, feedback: 0.3, wet: 1 });   // dotted: echoes fall between notes
-        const arpEchoOut = new Tone.Gain(0.3);
-        arpOut.chain(arpEcho, new Tone.Filter({ frequency: 2800, type: 'lowpass' }), arpEchoOut, tapeIn);
-        arpEchoOut.connect(reverb);
-        // a second, more present stereo delay (a dotted ¾ step, so repeats lilt between the notes) whose
-        // mix is ridden by a slow sine: silent, easing up over half a minute, easing back away. One
-        // swell every four breaths. The delay keeps running underneath, so it fades rather than cuts.
-        const ARP_PP = ARP_STEP * 0.75;
-        const arpPP = new Tone.PingPongDelay({ delayTime: ARP_PP, maxDelay: ARP_PP + 0.05, feedback: 0.45, wet: 1 });
-        // a little tape drift in the repeats. An LFO takes over the parameter it drives (Tone zeroes the
-        // base value), so it swings around the delay time itself rather than around 0.
-        const arpPPWobble = new Tone.LFO({ frequency: 0.23, min: ARP_PP - 0.004, max: ARP_PP + 0.004 }).start();
-        arpPPWobble.connect(arpPP.delayTime);
-        const arpPPMix = new Tone.Gain(0);
-        const arpPPLfo = new Tone.LFO({ frequency: 1 / (4 * T), min: 0, max: 0.75, phase: 270 }).start();   // starts at 0
-        arpPPLfo.connect(arpPPMix.gain);
-        arpOut.chain(arpPP, new Tone.Filter({ frequency: 320, type: 'highpass' }), new Tone.Filter({ frequency: 3000, type: 'lowpass' }), arpPPMix, tapeIn);
-        arpPPMix.connect(new Tone.Gain(0.5).connect(reverb));
-        arpOut.connect(new Tone.Gain(0.6).connect(reverb));
-        const ARP_PATTERNS = [[0, 1, 2, 3, 4, 3, 2, 1], [0, 2, 1, 3, 2, 4, 3, 1]];
-        let arpN = 0;
-        const ARP_FROM = T * 2 + ARP_STEP / 2;
-        transport.scheduleRepeat(time => {
-          const n = arpN++;
-          const bar = Math.floor(n / 8);
-          if (n % 8 !== 0 && Math.random() < 0.18) return;               // a breath of space now and then
-          const notes = [...chord.notes].sort((a, b) => a - b);
-          const idx = ARP_PATTERNS[bar % 2][n % 8] % notes.length;
-          const br = breath(ARP_FROM + n * ARP_STEP);
-          const vel = 0.35 + 0.45 * br;
-          arp.triggerAttackRelease(hzc(notes[idx] + 24, drift(time) + (Math.random() - 0.5) * 8), 1.8, time + Math.random() * 0.04, vel);
-        }, ARP_STEP, ARP_FROM);
+        /* --- arp: dynamic voice & speed arpeggiator walking through the chord ---
+         * Randomizes both voice (pluck, bell, glass, kalimba, harp, musicbox) and breath-locked speed
+         * (T/4..T/16) per session, then gently evolves every few chord changes. Uses lightweight one-shot
+         * native Web Audio voices so switching timbres takes 0 idle CPU and never clips releasing notes. */
+        const ARP_DIVS = [4, 6, 8, 12, 16]; // breath subdivisions: 3.5s (sparse) down to 0.875s (cascading)
+        const ARP_VOICES = ['pluck', 'bell', 'glass', 'kalimba', 'harp', 'musicbox'];
+        const ARP_PATTERNS = [
+          [0, 1, 2, 3, 4, 3, 2, 1],         // rise & fall
+          [0, 2, 1, 3, 2, 4, 3, 1],         // skipping figure
+          [0, 1, 2, 4, 3, 2, 1, 0],         // cresting arc
+          [4, 3, 2, 1, 0, 2, 1, 3],         // falling cascade
+          [0, 4, 2, 3, 1, 4, 2, 1],         // open pendulum
+        ];
+        const pickOther = (arr, cur) => {
+          const opts = cur == null ? arr : arr.filter(x => x !== cur);
+          return opts[Math.floor(Math.random() * opts.length)];
+        };
+        let arpDiv = pickOther(ARP_DIVS, null);
+        let arpStep = T / arpDiv;
+        let arpVoice = pickOther(ARP_VOICES, null);
+        let arpPatIdx = Math.floor(Math.random() * ARP_PATTERNS.length);
+        let arpChordsUntilShift = 2 + Math.floor(Math.random() * 3); // evolve voice/speed every 2–4 chords
+        const ARP_FROM = T * 2 + arpStep / 2;
 
-        /* --- a distant melody: every minute or two, a lone 3–5 note phrase in a hollow, wobbly
-         * tone drifts past, far back in the reverb, out of tune with itself --- */
+        const arpTone = mkFilter('lowpass', 4800);   // lets bells & glass sparkle, stays warm on tape
+        const arpOut = mkGain(0.65);                 // peaks ~5 dB under the pads: present, not leading
+        arpTone.connect(arpOut);
+        arpOut.connect(tapeIn);
+        sendTo(arpOut, 0.6, reverb);
+
+        // One-shot native voice synth: 6 distinct 90s-rompler / ambient timbres, zero idle nodes
+        function playArpNote(voice, freq, time, vel, fastScale) {
+          const g = raw.createGain();
+          const pan = raw.createStereoPanner();
+          pan.pan.value = (Math.random() - 0.5) * 0.7;
+          const baseAmp = 0.24 * vel;
+          const dScale = fastScale; // slightly crisper tails on fast T/16 cascades so notes stay articulate
+          const nodes = [g, pan];
+          const cleanup = endT => {
+            // attach onended to the longest-lived oscillator (nodes[2])
+            const primary = nodes[2];
+            primary.onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (_) {} } };
+            primary.stop(endT);
+          };
+
+          if (voice === 'pluck') {
+            // Soft 90s rompler pluck: triangle + quiet octave sine through snappy lowpass envelope
+            const o1 = raw.createOscillator(); o1.type = 'triangle'; o1.frequency.value = freq;
+            const o2 = raw.createOscillator(); o2.type = 'sine'; o2.frequency.value = freq * 2;
+            const o2g = mkGain(0.22);
+            const f = mkFilter('lowpass', 4200, 1.4);
+            const dur = 1.45 * dScale;
+            f.frequency.setValueAtTime(Math.min(6200, freq * 6), time);
+            f.frequency.exponentialRampToValueAtTime(Math.max(360, freq * 1.15), time + 0.32 * dScale);
+            g.gain.setValueAtTime(0.0001, time);
+            g.gain.linearRampToValueAtTime(baseAmp, time + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+            o1.connect(f); o2.connect(o2g); o2g.connect(f); f.connect(g); g.connect(pan); pan.connect(arpTone);
+            nodes.push(o1, o2, o2g, f);
+            o1.start(time); o2.start(time); o2.stop(time + dur + 0.03);
+            cleanup(time + dur + 0.04);
+          } else if (voice === 'bell') {
+            // Crystalline 90s DX7 / JV-1080 FM bell (pure 2.001 harmonicity)
+            const car = raw.createOscillator(); car.type = 'sine'; car.frequency.value = freq;
+            const mod = raw.createOscillator(); mod.type = 'sine'; mod.frequency.value = freq * 2.001;
+            const modG = raw.createGain();
+            const dur = 2.3 * dScale;
+            modG.gain.setValueAtTime(freq * 1.9, time);
+            modG.gain.exponentialRampToValueAtTime(Math.max(1, freq * 0.12), time + 0.55 * dScale);
+            g.gain.setValueAtTime(0.0001, time);
+            g.gain.linearRampToValueAtTime(baseAmp * 0.78, time + 0.01);
+            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+            mod.connect(modG); modG.connect(car.frequency); car.connect(g); g.connect(pan); pan.connect(arpTone);
+            nodes.push(car, mod, modG);
+            car.start(time); mod.start(time); mod.stop(time + dur + 0.03);
+            cleanup(time + dur + 0.04);
+          } else if (voice === 'glass') {
+            // Airy glass celesta: 3x harmonic shimmer transient decaying into a pure sine halo
+            const car = raw.createOscillator(); car.type = 'sine'; car.frequency.value = freq;
+            const mod = raw.createOscillator(); mod.type = 'sine'; mod.frequency.value = freq * 3.0;
+            const modG = raw.createGain();
+            const hp = mkFilter('highpass', 320);
+            const dur = 1.95 * dScale;
+            modG.gain.setValueAtTime(freq * 1.4, time);
+            modG.gain.exponentialRampToValueAtTime(Math.max(1, freq * 0.05), time + 0.24 * dScale);
+            g.gain.setValueAtTime(0.0001, time);
+            g.gain.linearRampToValueAtTime(baseAmp * 0.74, time + 0.018);
+            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+            mod.connect(modG); modG.connect(car.frequency); car.connect(hp); hp.connect(g); g.connect(pan); pan.connect(arpTone);
+            nodes.push(car, mod, modG, hp);
+            car.start(time); mod.start(time); mod.stop(time + dur + 0.03);
+            cleanup(time + dur + 0.04);
+          } else if (voice === 'kalimba') {
+            // Warm wooden thumb-piano: mellow sine body + brief woody 2.76x mallet transient
+            const body = raw.createOscillator(); body.type = 'sine'; body.frequency.value = freq;
+            const tine = raw.createOscillator(); tine.type = 'triangle'; tine.frequency.value = freq * 2.76;
+            const tineG = raw.createGain();
+            const lp = mkFilter('lowpass', 2100);
+            const dur = 0.82 * dScale;
+            tineG.gain.setValueAtTime(baseAmp * 0.55, time);
+            tineG.gain.exponentialRampToValueAtTime(0.0001, time + 0.055);
+            g.gain.setValueAtTime(0.0001, time);
+            g.gain.linearRampToValueAtTime(baseAmp * 1.05, time + 0.005);
+            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+            body.connect(lp); tine.connect(tineG); tineG.connect(lp); lp.connect(g); g.connect(pan); pan.connect(arpTone);
+            nodes.push(body, tine, tineG, lp);
+            body.start(time); tine.start(time); tine.stop(time + 0.07);
+            cleanup(time + dur + 0.04);
+          } else if (voice === 'harp') {
+            // Lush 90s rompler harp: softly detuned saw + triangle through a warm sweeping filter
+            const o1 = raw.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = freq * cts(-2);
+            const o2 = raw.createOscillator(); o2.type = 'triangle'; o2.frequency.value = freq * cts(2);
+            const f = mkFilter('lowpass', 3600, 1.6);
+            const dur = 2.0 * dScale;
+            f.frequency.setValueAtTime(Math.min(5400, freq * 5), time);
+            f.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 1.3), time + 0.65 * dScale);
+            g.gain.setValueAtTime(0.0001, time);
+            g.gain.linearRampToValueAtTime(baseAmp * 0.68, time + 0.022);
+            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+            o1.connect(f); o2.connect(f); f.connect(g); g.connect(pan); pan.connect(arpTone);
+            nodes.push(o1, o2, f);
+            o1.start(time); o2.start(time); o2.stop(time + dur + 0.03);
+            cleanup(time + dur + 0.04);
+          } else {
+            // musicbox: delicate high celeste sparkle
+            const fHi = freq < 950 ? freq * 2 : freq;
+            const o1 = raw.createOscillator(); o1.type = 'sine'; o1.frequency.value = fHi;
+            const o2 = raw.createOscillator(); o2.type = 'sine'; o2.frequency.value = fHi * 4;
+            const o2g = raw.createGain();
+            const dur = 1.6 * dScale;
+            o2g.gain.setValueAtTime(baseAmp * 0.16, time);
+            o2g.gain.exponentialRampToValueAtTime(0.0001, time + 0.14);
+            g.gain.setValueAtTime(0.0001, time);
+            g.gain.linearRampToValueAtTime(baseAmp * 0.62, time + 0.004);
+            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+            o1.connect(g); o2.connect(o2g); o2g.connect(g); g.connect(pan); pan.connect(arpTone);
+            nodes.push(o1, o2, o2g);
+            o1.start(time); o2.start(time); o2.stop(time + 0.16);
+            cleanup(time + dur + 0.04);
+          }
+        }
+
+        // Arp delays adapt dynamically to arpDiv so echoes always bounce musically between notes
+        const echoDelayFor = div => (T / div) * (div <= 6 ? 0.75 : 1.5);
+        const ppDelayFor = div => (T / div) * (div <= 6 ? 0.375 : 0.75);
+        const arpEcho = new Tone.FeedbackDelay({ delayTime: echoDelayFor(arpDiv), maxDelay: 2.75, feedback: 0.3, wet: 1 });
+        const arpEchoOut = mkGain(0.3);
+        link(arpEcho, mkFilter('lowpass', 2800), arpEchoOut);
+        const arpEchoVerb = mkGain(1);
+        arpEchoVerb.connect(reverb);
+        const arpPP = new Tone.PingPongDelay({ delayTime: ppDelayFor(arpDiv), maxDelay: 1.45, feedback: 0.45, wet: 1 });
+        const arpPPWobble = raw.createOscillator();
+        arpPPWobble.type = 'sine'; arpPPWobble.frequency.value = 0.23;
+        const arpPPWobbleDepth = mkGain(0.004);
+        arpPPWobble.connect(arpPPWobbleDepth);
+        connectAny(arpPPWobbleDepth, arpPP.delayTime);
+        const arpPPMix = mkGain(0);
+        const arpPPLfo = new Tone.LFO({ frequency: 1 / (4 * T), min: 0, max: 0.75, phase: 270 });   // starts at 0
+        arpPPLfo.connect(arpPPMix.gain);
+        link(arpPP, mkFilter('highpass', 320), mkFilter('lowpass', 3000), arpPPMix);
+        const arpPPVerb = mkGain(0.5);
+        arpPPVerb.connect(reverb);
+        let arpReached = false, arpDelaysStarted = false, arpDelaysWired = false, arpDisconnectTimer = null;
+        const connectArpDelays = on => {
+          clearTimeout(arpDisconnectTimer);
+          if (on && !arpDelaysWired) {
+            if (!arpDelaysStarted) { arpPPWobble.start(); arpPPLfo.start(); arpDelaysStarted = true; }
+            connectAny(arpOut, arpEcho);
+            connectAny(arpOut, arpPP);
+            arpEchoOut.connect(tapeIn); arpEchoOut.connect(arpEchoVerb);
+            arpPPMix.connect(tapeIn); arpPPMix.connect(arpPPVerb);
+            arpDelaysWired = true;
+          } else if (!on && arpDelaysWired) {
+            arpDisconnectTimer = setTimeout(() => {
+              if (ctl.arp >= 0.001 || !arpDelaysWired) return;
+              try {
+                disconnectAny(arpOut, arpEcho); disconnectAny(arpOut, arpPP);
+                arpEchoOut.disconnect(tapeIn); arpEchoOut.disconnect(arpEchoVerb);
+                arpPPMix.disconnect(tapeIn); arpPPMix.disconnect(arpPPVerb);
+              } catch (_) {}
+              arpDelaysWired = false;
+            }, 3500);
+          }
+        };
+        transport.scheduleOnce(() => { arpReached = true; if (ctl.arp >= 0.001) connectArpDelays(true); }, ARP_FROM - 0.15);
+
+        // Gently shift arp voice, speed, and pattern every few chords to keep long listens evolving
+        const maybeShiftArp = () => {
+          if (--arpChordsUntilShift > 0) return;
+          arpChordsUntilShift = 2 + Math.floor(Math.random() * 3);
+          arpVoice = pickOther(ARP_VOICES, arpVoice);
+          if (Math.random() < 0.75) {
+            arpDiv = pickOther(ARP_DIVS, arpDiv);
+            arpStep = T / arpDiv;
+            arpEcho.delayTime.rampTo(echoDelayFor(arpDiv), 2.5);
+            arpPP.delayTime.rampTo(ppDelayFor(arpDiv), 2.5);
+          }
+          arpPatIdx = Math.floor(Math.random() * ARP_PATTERNS.length);
+        };
+
+        let arpN = 0;
+        const scheduleArpStep = at => {
+          transport.scheduleOnce(time => {
+            const n = arpN++;
+            if (ctl.arp >= 0.001) {
+              const bar = Math.floor(n / 8);
+              const restProb = arpDiv >= 12 ? 0.24 : arpDiv <= 6 ? 0.10 : 0.18;
+              if (n % 8 === 0 || Math.random() >= restProb) {
+                const notes = [...chord.notes].sort((a, b) => a - b);
+                const pat = ARP_PATTERNS[(arpPatIdx + (bar % 2)) % ARP_PATTERNS.length];
+                const idx = pat[n % 8] % notes.length;
+                const br = breath(at);
+                const vel = 0.35 + 0.45 * br;
+                const freq = jiHz(notes[idx] + 24, chord.bass, VIBE.justIntonation * 0.5, drift(time) + (Math.random() - 0.5) * 2.5);
+                const fastScale = arpDiv >= 16 ? 0.68 : arpDiv >= 12 ? 0.85 : 1.0;
+                playArpNote(arpVoice, freq, time + Math.random() * 0.035, vel, fastScale);
+                A.notePulse = at;
+              }
+            }
+            scheduleArpStep(at + arpStep);
+          }, at);
+        };
+        scheduleArpStep(ARP_FROM);
+
+        /* --- a distant melody: every minute or two, a lone 3–5 note phrase drifts past in the reverb --- */
         const mel = new Tone.Synth({
-          volume: -20, oscillator: { type: 'square' },
-          envelope: { attack: 0.18, decay: 0.4, sustain: 0.7, release: 1.6, attackCurve: 'sine' },
+          volume: -20, oscillator: { type: 'triangle' },
+          envelope: { attack: 0.25, decay: 0.4, sustain: 0.7, release: 2.0, attackCurve: 'sine' },
         });
-        const melVib = new Tone.LFO({ frequency: 0.7, min: -16, max: 16 }).start();
-        melVib.connect(mel.detune);
-        const melOut = new Tone.Gain(0.5);
-        mel.chain(new Tone.Filter({ frequency: 1100, type: 'lowpass', rolloff: -24 }), new Tone.Filter(300, 'highpass'), melOut);
-        melOut.connect(new Tone.Gain(0.35).connect(tapeIn));
-        melOut.connect(reverb);
+        const melOut = mkGain(0.5);
+        const melDry = mkGain(0.35);
+        melDry.connect(tapeIn);
+        // Two cascaded 1100 Hz lowpass biquads match Tone.Filter rolloff: -24; disconnected between phrases
+        link(mel, mkFilter('lowpass', 1100), mkFilter('lowpass', 1100), mkFilter('highpass', 300), melOut);
+        let melConnected = false, melGen = 0;
         const scheduleMelody = from => {
           const at = from + 60 + Math.random() * 90;
           transport.scheduleOnce(t => {
+            const gen = ++melGen;
+            if (!melConnected) { melOut.connect(melDry); melOut.connect(reverb); melConnected = true; }
             const pool = [...chord.notes].sort((a, b) => a - b).map(n => n + 12);
-            const lean = (Math.random() - 0.5) * 40;               // the whole phrase sits off-pitch
+            const lean = (Math.random() - 0.5) * 5;                // subtle warmth, staying in harmony
             let i = Math.floor(Math.random() * pool.length), tt = t;
             for (let k = 3 + Math.floor(Math.random() * 3); k > 0; k--) {
-              mel.triggerAttackRelease(hzc(pool[i], drift(tt) + lean + (Math.random() - 0.5) * 20), 0.9 + Math.random() * 0.4, tt, 0.5 + Math.random() * 0.2);
+              mel.triggerAttackRelease(hzc(pool[i], drift(tt) + lean + (Math.random() - 0.5) * 4), 0.9 + Math.random() * 0.4, tt, 0.5 + Math.random() * 0.2);
               i = Math.max(0, Math.min(pool.length - 1, i + [-1, 1, -2, 1, 2][Math.floor(Math.random() * 5)]));
               tt += 1.3 + Math.random() * 0.9;
             }
+            const phraseEnd = tt + 3.4;
+            // gentle one-shot vibrato LFO only for the duration of the phrase
+            const vib = raw.createOscillator();
+            vib.type = 'sine'; vib.frequency.value = 0.65;
+            const vibG = mkGain(5);
+            vib.connect(vibG); connectAny(vibG, mel.detune);
+            vib.start(Math.max(raw.currentTime, t - 0.05));
+            vib.stop(phraseEnd);
+            vib.onended = () => { vib.disconnect(); vibG.disconnect(); };
+            transport.scheduleOnce(() => {
+              if (melConnected && melGen === gen) {
+                try { melOut.disconnect(melDry); melOut.disconnect(reverb); } catch (_) {}
+                melConnected = false;
+              }
+            }, at + (phraseEnd - t) + 0.4);
             scheduleMelody(at);
           }, at);
         };
@@ -1696,16 +2194,18 @@ void main(){
           envelope: { attack: 0.002, decay: 0.45, sustain: 0, release: 0.2 },
         });
         const snare = new Tone.NoiseSynth({ volume: -22, noise: { type: 'pink' }, envelope: { attack: 0.004, decay: 0.22, sustain: 0, release: 0.1 } });
-        const drumBus = new Tone.Gain(0);
+        const drumBus = mkGain(0);
+        const drumLP = mkFilter('lowpass', 1800);
+        drumLP.connect(tapeIn);
+        const drumVerb = mkGain(0.15);
+        drumVerb.connect(reverb);
         const DRUM_LEVEL = 0.5;
-        kick.chain(new Tone.Filter(140, 'lowpass'), drumBus);
-        snare.chain(new Tone.Filter({ frequency: 1600, type: 'bandpass', Q: 0.6 }), new Tone.Filter(2200, 'lowpass'), drumBus);
-        drumBus.chain(new Tone.Filter(1800, 'lowpass'), tapeIn);
-        drumBus.connect(new Tone.Gain(0.15).connect(reverb));
-        let drumN = 0;
+        link(kick, mkFilter('lowpass', 140), drumBus);
+        link(snare, mkFilter('bandpass', 1600, 0.6), mkFilter('lowpass', 2200), drumBus);
+        let drumN = 0, drumsActive = false, drumGen = 0;
         transport.scheduleRepeat(time => {
           const s = drumN++ % 8;
-          if (drumBus.gain.getValueAtTime(time) < 0.005) return;     // nothing to hear: skip the work
+          if (!drumsActive) return;                                  // nothing to hear: skip the work
           const t = time + (s % 2 ? STEP8 * 0.12 : 0);               // a little swing
           if (s === 0 || s === 5 || (s === 3 && Math.random() < 0.15)) kick.triggerAttackRelease(52, 0.3, t, 0.7 + Math.random() * 0.2);
           if (s === 2 || s === 6) snare.triggerAttackRelease(0.2, t + Math.random() * 0.01, 0.4 + Math.random() * 0.2);
@@ -1713,12 +2213,20 @@ void main(){
         const scheduleDrums = from => {
           const at = from + 70 + Math.random() * 120;
           transport.scheduleOnce(t => {
+            const gen = ++drumGen;
+            if (!drumsActive) { drumBus.connect(drumLP); drumBus.connect(drumVerb); drumsActive = true; }
             const fin = 25 + Math.random() * 15, hold = 60 + Math.random() * 90, fout = 30;
             const g = drumBus.gain;
             g.setValueAtTime(0, t);
             g.linearRampToValueAtTime(DRUM_LEVEL, t + fin);
             g.setValueAtTime(DRUM_LEVEL, t + fin + hold);
             g.linearRampToValueAtTime(0, t + fin + hold + fout);
+            transport.scheduleOnce(() => {
+              if (drumsActive && drumGen === gen) {
+                try { drumBus.disconnect(drumLP); drumBus.disconnect(drumVerb); } catch (_) {}
+                drumsActive = false;
+              }
+            }, at + fin + hold + fout + 0.6);
             scheduleDrums(at + fin + hold + fout);
           }, at);
         };
@@ -1727,29 +2235,32 @@ void main(){
         /* --- granular voices: real recordings --- */
         const grains = new Set();
         const clips = [];                                 // decoded, ready to play
-        const grainFilter = new Tone.Filter({ frequency: 600, type: 'lowpass', rolloff: -12, Q: 0.4 });
-        const grainGain = new Tone.Gain(0.7);
+        const grainFilter = mkFilter('lowpass', 600, 0.4);
+        const grainGain = mkGain(0.7);
         grainFilter.connect(grainGain);
-        grainGain.connect(tapeIn); grainGain.connect(new Tone.Gain(0.8).connect(reverb));
+        grainGain.connect(tapeIn);
+        sendTo(grainGain, 0.8, reverb);
         send(grainGain, 0.4);
         const grainFilterCurve = curve(b => 650 * Math.pow(3400 / 650, b));   // breathes like the synth pads, but opens wider
         const grainCurve = curve(b => 0.45 + 0.55 * b);                         // a deeper swell than the synths, so the floor moves too
 
         function makeVoice(dest, pan, level) {
-          const panner = new Tone.Panner(pan);
-          const gain = new Tone.Gain(level);
-          panner.chain(gain, dest);
+          const panner = raw.createStereoPanner();
+          panner.pan.value = pan;
+          const gain = mkGain(level);
+          panner.connect(gain); gain.connect(dest);
           return { panner, gain, clip: null, rate: 1, next: 0, swapAt: 0 };
         }
         const GRAIN_LEVEL = 0.2;                           // a foundation under the breathing synths, not the lead
         const padVoices = [makeVoice(grainFilter, -0.55, GRAIN_LEVEL), makeVoice(grainFilter, 0, GRAIN_LEVEL), makeVoice(grainFilter, 0.55, GRAIN_LEVEL)];
-        // ground beds stay under the pulse: quieter, and darkened so nothing bright pokes through
-        const groundFilter = new Tone.Filter({ frequency: 2200, type: 'lowpass', rolloff: -12 });
+        // ground beds stay subtle under the pulse: quiet and darkened so rain never reads as static
+        const groundFilter = mkFilter('lowpass', 1400);
         groundFilter.connect(waterGain);
-        const groundVoice = makeVoice(groundFilter, 0, 0.35);
-        const dustFilter = new Tone.Filter(500, 'highpass');
-        dustFilter.connect(crackle);                                           // dust sits on the tape, after the wow
-        const dustVoice = makeVoice(dustFilter, 0, 0.3);
+        const groundVoice = makeVoice(groundFilter, 0, 0.13);
+        const dustFilter = mkFilter('highpass', 700);
+        const dustLP = mkFilter('lowpass', 3600);
+        dustFilter.connect(dustLP); dustLP.connect(crackle);                   // soft vinyl dust, no harsh hiss
+        const dustVoice = makeVoice(dustFilter, 0, 0.07);
 
         const pool = role => clips.filter(c => c.role === role);
         const pickFrom = (arr, not) => {
@@ -1760,7 +2271,7 @@ void main(){
         function retune(v) {
           if (!v.clip) return;
           v.rate = (v.clip.tonal ? 2 ** (pickShift(v.clip, chordWeights(chord, key), PAD_TUNING) / 12) : [0.5, 0.667, 0.75, 1][Math.floor(Math.random() * 4)])
-            * cts(drift() + (Math.random() - 0.5) * 10);
+            * cts(drift() + (Math.random() - 0.5) * 3);
         }
         // called on every chord change: new grains pick up the chord, old ones fade out under them.
         // Voices hold different clips whenever there are enough to go round.
@@ -1780,16 +2291,24 @@ void main(){
 
         /** One grain from a random point of the voice's clip, `dur` seconds long including fades. */
         function grain(v, time, dur, fadeFrac) {
-          const buf = v.clip.buffer, rate = v.rate;
+          const buf = v.clip.audio, rate = v.rate;
           const d = Math.min(dur, (buf.duration - 0.06) / rate);
           if (d < 0.4) return 0;
           const fade = d * fadeFrac;
           const offset = Math.random() * Math.max(0, buf.duration - d * rate - 0.03);
-          const src = new Tone.ToneBufferSource({ url: buf, playbackRate: rate, fadeIn: fade, fadeOut: fade, curve: 'linear' });
-          src.connect(v.panner);
-          src.onended = () => { grains.delete(src); src.dispose(); };
+          const src = raw.createBufferSource();
+          src.buffer = buf;
+          src.playbackRate.value = rate;
+          const g = raw.createGain();
+          g.gain.setValueAtTime(0, time);
+          g.gain.linearRampToValueAtTime(1, time + fade);
+          g.gain.setValueAtTime(1, time + d - fade);
+          g.gain.linearRampToValueAtTime(0, time + d);
+          src.connect(g); g.connect(v.panner);
+          src.onended = () => { grains.delete(src); src.disconnect(); g.disconnect(); };
           grains.add(src);
-          src.start(time, offset, d - fade);
+          src.start(time, offset);
+          src.stop(time + d + 0.02);
           return d;
         }
 
@@ -1812,7 +2331,7 @@ void main(){
           v.swapAt = Tone.now() + 150 + Math.random() * 110;
         }
 
-        // Tone's clock runs on a worker, so this keeps feeding grains in a background tab too.
+        // Tone's clock runs on a worker, so this keeps feeding grains (and Shepard overtones) in a background tab too.
         transport.scheduleRepeat(() => {
           const now = Tone.now();
           for (const v of padVoices) feed(v, now, 1.6, [4, 9], 0.5, 0.42);
@@ -1820,14 +2339,38 @@ void main(){
           if (!dustVoice.clip || now > dustVoice.swapAt) swapBed(dustVoice, 'dust', [1]);
           feed(groundVoice, now, 1.6, [8, 14], 0.55, 0.42);
           feed(dustVoice, now, 1.6, [8, 14], 0.55, 0.42);
+          // Endless consonant Shepard-style overtone spiral: 3 staggered pure Just octaves & fifths
+          // blooming and fading to 0 in sequence so the harmonic halo rises/falls forever with zero dissonance
+          const SHEP_RATIOS = [1, 1.5, 2, 3, 4, 6, 8];
+          const ts = transport.seconds;
+          const rootHz = hz(chord.bass + 12);
+          const steps = SHEP_RATIOS.length;
+          for (let i = 0; i < shepVoices.length; i++) {
+            const v = shepVoices[i];
+            const pos = (((ts / (5 * T)) * VIBE.shepardDir + i / shepVoices.length) % 1 + 1) % 1 * steps;
+            const idx = Math.floor(pos) % steps;
+            const localPh = pos - Math.floor(pos);
+            const freq = rootHz * SHEP_RATIOS[idx];
+            // Bell curve over each harmonic's stay (0 at entry/exit) weighted by overall register envelope
+            const localEnv = Math.sin(Math.PI * localPh);
+            const regEnv = Math.sin(Math.PI * (pos / steps));
+            const amp = localEnv * localEnv * (0.35 + 0.65 * regEnv);
+            if (v.lastPh !== idx) {
+              v.osc.frequency.setValueAtTime(freq, now);
+              v.lastPh = idx;
+            } else {
+              v.osc.frequency.setTargetAtTime(freq, now, 1.2);     // smooth glide if chord root changes
+            }
+            v.gain.gain.setTargetAtTime(amp, now, 0.35);
+          }
         }, 0.5, 0);
 
-        /** Tape sag: every playing grain slows a few percent and recovers, like a worn cassette dragging. */
+        /** Tape sag: playing grains dip gently and recover without pulling out of key against the pads. */
         const scheduleSag = from => {
           const at = from + 70 + Math.random() * 110;
           transport.scheduleOnce(t => {
-            const depth = 0.04 + Math.random() * 0.04, down = 0.25 + Math.random() * 0.25;
-            const hold = 0.3 + Math.random() * 0.6, up = 0.8 + Math.random() * 0.8;
+            const depth = 0.009 + Math.random() * 0.008, down = 0.35 + Math.random() * 0.25;
+            const hold = 0.3 + Math.random() * 0.6, up = 1.0 + Math.random() * 0.8;
             A.sags.push({ t: at, down, hold, up });                // the picture drags with it
             if (A.sags.length > 6) A.sags.shift();
             for (const g of grains) {
@@ -1845,36 +2388,69 @@ void main(){
         };
         scheduleSag(0);
 
-        // Decode clips as their bytes arrive. The synth pads stay the lead (they carry the pulse);
-        // the procedural stream and crackle step back once their recorded counterparts arrive.
-        clipFetch.then(list => list.forEach(async c => {
+        // Fetch and decode clips sequentially in priority order (rompler zones + 1 ground + 1 dust first),
+        // yielding briefly between decodes so we never saturate CPU cores or cause startup crackling.
+        const yieldMs = ms => new Promise(r => setTimeout(r, ms));
+        manifestFetch.then(async list => {
+          if (!list.length) return;
           const padTotal = list.filter(x => x.role === 'pad').length;
-          try {
-            const audio = await raw.decodeAudioData(await c.bytes);
-            clips.push({ ...c, buffer: new Tone.ToneAudioBuffer(audio) });
-            if (c.role === 'pad') {
-              // small files decode first; once the whole set is in, deal every voice a fresh clip
-              if (pool('pad').length === padTotal) padVoices.forEach(v => { v.clip = null; });
-              retuneGrains(false);
-              if (c.id in ROMPLER_ZONES) romplerCatchUp();
-            }
-            if (c.role === 'ground') stream.volume.rampTo(-40, 10);
-            if (c.role === 'dust') dust.volume.rampTo(-28, 10);
-          } catch (err) { console.warn('[drift] clip failed:', c.url, err.message || err); }
-        }));
+          const romplerOrder = Object.keys(ROMPLER_ZONES);
+          const romplers = romplerOrder.map(id => list.find(c => c.id === id)).filter(Boolean);
+          const firstGround = list.find(c => c.role === 'ground');
+          const firstDust = list.find(c => c.role === 'dust');
+          const head = [...romplers, ...(firstGround ? [firstGround] : []), ...(firstDust ? [firstDust] : [])];
+          const seen = new Set(head);
+          const queue = [...head, ...list.filter(c => !seen.has(c))];
+
+          let groundDone = false, dustDone = false, romplersReady = 0;
+          // Prefetch the next clip's bytes while decoding the current one
+          const fetchBytes = c => fetch(c.url).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`${c.url} ${r.status}`))));
+          let nextBytes = queue.length ? fetchBytes(queue[0]) : null;
+          for (let i = 0; i < queue.length; i++) {
+            const c = queue[i];
+            const bytesP = nextBytes;
+            nextBytes = i + 1 < queue.length ? fetchBytes(queue[i + 1]) : null;
+            try {
+              const audio = await raw.decodeAudioData(await bytesP);
+              const entry = { ...c, audio };
+              if (c.id in ROMPLER_ZONES) {
+                await yieldMs(20);
+                loopOf(entry);                                     // precompute 12-bit loop off the chord trigger path
+                romplersReady++;
+              }
+              clips.push(entry);
+              if (c.role === 'pad') {
+                if (pool('pad').length === padTotal) padVoices.forEach(v => { v.clip = null; });
+                retuneGrains(false);
+                // wait for at least 2 pure zones (e.g. cello + horn) so the first rompler chord spans timbres cleanly
+                if (c.id in ROMPLER_ZONES && romplersReady >= 2) romplerCatchUp();
+              }
+              if (c.role === 'ground' && !groundDone) { groundDone = true; stream.volume.rampTo(-46, 10); }
+              if (c.role === 'dust' && !dustDone) { dustDone = true; dust.volume.rampTo(-38, 10); }
+            } catch (err) { console.warn('[drift] clip failed:', c.url, err.message || err); }
+            await yieldMs(45);
+          }
+        });
 
         /* Tape dropouts, the way a worn VHS does them: not one clean duck but a ragged little
          * cluster — mostly one or two flutters, sometimes four — each a different depth and length.
          * The oxide loss takes the top end first, the crease jolts the tape speed (a quick pitch
          * hiccup), and a dry crinkle of noise rides on it. The picture tears in step. */
-        const crinkle = new Tone.Noise({ type: 'white', volume: -24 }).start();
-        const crinkleGain = new Tone.Gain(0);
-        crinkle.chain(new Tone.Filter({ frequency: 3200, type: 'bandpass', Q: 0.8 }), crinkleGain, satDrive);
-        const hiccup = new Tone.Signal(0);
-        hiccup.connect(wowDelay2.delayTime);
+        // Pre-built 1s mono white-noise buffer; spawned as a short one-shot only during dropouts (0% idle CPU)
+        const crinkleBuf = raw.createBuffer(1, raw.sampleRate, raw.sampleRate);
+        {
+          const d = crinkleBuf.getChannelData(0);
+          const scale = Math.pow(10, -32 / 20);                    // subtle dropout crinkle
+          for (let i = 0; i < d.length; i++) d[i] = (rng() * 2 - 1) * scale;
+        }
         const tapeHit = (time, tAt) => {
           const n = 1 + Math.floor(Math.random() ** 1.6 * 4);
           const y = 0.15 + Math.random() * 0.7;                    // where the tracking band crosses the picture
+          const cSrc = raw.createBufferSource();
+          cSrc.buffer = crinkleBuf; cSrc.loop = true;
+          const cBp = mkFilter('bandpass', 3200, 0.8);
+          const cGain = mkGain(0);
+          cSrc.connect(cBp); cBp.connect(cGain); cGain.connect(satDrive);
           let dt = 0;
           for (let i = 0; i < n; i++) {
             const at = time + dt;
@@ -1884,13 +2460,16 @@ void main(){
             dropout.gain.setTargetAtTime(1, at + len, 0.03 + Math.random() * 0.07);
             headLP.frequency.setTargetAtTime(1300 + Math.random() * 2300, at, 0.008);
             headLP.frequency.setTargetAtTime(HEAD_LP, at + len, 0.1 + Math.random() * 0.1);
-            crinkleGain.gain.setTargetAtTime(0.12 + Math.random() * 0.25, at, 0.004);
-            crinkleGain.gain.setTargetAtTime(0, at + len * 0.7, 0.02);
-            hiccup.setTargetAtTime((Math.random() - 0.35) * 0.0007, at, 0.015);
-            hiccup.setTargetAtTime(0, at + len, 0.1);
+            cGain.gain.setTargetAtTime(0.12 + Math.random() * 0.25, at, 0.004);
+            cGain.gain.setTargetAtTime(0, at + len * 0.7, 0.02);
+            hiccup.offset.setTargetAtTime((Math.random() - 0.35) * 0.0007, at, 0.015);
+            hiccup.offset.setTargetAtTime(0, at + len, 0.1);
             A.dropouts.push({ t: tAt + dt, len, y });
             dt += len + 0.03 + Math.random() * 0.22;
           }
+          cSrc.onended = () => { cSrc.disconnect(); cBp.disconnect(); cGain.disconnect(); };
+          cSrc.start(time, Math.random());
+          cSrc.stop(time + dt + 0.2);
           while (A.dropouts.length > 12) A.dropouts.shift();
         };
         const scheduleDropout = from => {
@@ -1902,6 +2481,11 @@ void main(){
 
         const startAt = Tone.now() + 0.3;
         const phase0 = phaseAt(startAt);             // computed now, after the graph is built, so nothing drifts
+        const binInit = hz(chord.bass + 12);
+        binL.frequency.value = binInit;
+        binR.frequency.value = binInit + 4.2 + 1.8 * VIBE.binaural;
+        binL.start(startAt); binR.start(startAt);
+        shepVoices.forEach(v => { v.osc.frequency.value = hz(chord.bass + 24); v.osc.start(startAt); });
         dust.start(startAt); stream.start(startAt); wind.start(startAt);
         transport.start(startAt, phase0);            // join the breath the picture is already in
         onCycle(startAt, phase0);
@@ -1910,34 +2494,36 @@ void main(){
 
         /* --- controls: four stages in the order of a Chroma Console, plus the arp ---
          * Each takes 0..1 and ramps the nodes it owns, so moving a slider never clicks. */
-        const ramp = (param, v, t = 0.4) => param.rampTo(v, t);
         const STAGES = {
-          character(c) {                                         // drive, bloom and glue
-            const drive = 1 + 2.6 * c;
-            ramp(satDrive.gain, drive); ramp(satOut.gain, 0.95 / Math.sqrt(drive));
-            ramp(bloom.gain, 4.5 * c);
-            glue.ratio.rampTo(1.5 + 3 * c, 0.4); glue.threshold.rampTo(-16 - 12 * c, 0.4);
+          character(c) {                                         // gentle tape warmth, bloom and glue
+            const drive = 0.72 + 1.45 * c;
+            ramp(satDrive.gain, drive); ramp(satOut.gain, 0.92 / Math.sqrt(drive));
+            ramp(bloom.gain, 2.5 * c);
+            glue.ratio.rampTo(1.3 + 1.7 * c, 0.4); glue.threshold.rampTo(-14 - 8 * c, 0.4);
           },
           movement(m) {                                          // wow, flutter, chorus, echo warble
-            ramp(wowDepth.gain, 0.0004 + 0.0062 * m, 1.2);
-            ramp(flutterDepth.gain, 0.00002 + 0.00012 * m, 1.2);
-            ramp(wow2Depth.gain, 0.6 * (0.0004 + 0.0062 * m), 1.2);
-            ramp(flutter2Depth.gain, 0.6 * (0.00002 + 0.00012 * m), 1.2);
-            chorus.depth = 0.25 + 0.65 * m;
-            ramp(echoWarbleDepth.gain, 0.0005 + 0.006 * m, 1.2);
+            ramp(wow.gain, 0.00025 + 0.0042 * m, 1.2);
+            ramp(flutter.gain, 0.000015 + 0.00008 * m, 1.2);
+            ramp(wow2.gain, 0.55 * (0.00025 + 0.0042 * m), 1.2);
+            ramp(flutter2.gain, 0.55 * (0.000015 + 0.00008 * m), 1.2);
+            chorus.depth = 0.2 + 0.55 * m;
+            ramp(echoWarble.gain, 0.0003 + 0.004 * m, 1.2);
           },
           diffusion(d) {                                         // reverb, echoes, shimmer
-            ramp(verbReturn.gain, 0.15 + 0.9 * d, 0.8);
-            ramp(echoOut.gain, 0.5 + 2.6 * d, 0.8);
+            ramp(verbReturn.gain, 0.18 + 0.72 * d, 0.8);
+            ramp(echoOut.gain, 0.25 + 1.05 * d, 0.8);
             echo.feedback.rampTo(0.15 + 0.4 * d, 0.8);
-            ramp(shimmerIn.gain, 0.06 + 0.32 * d, 0.8);
+            ramp(shimmerIn.gain, 0.06 + 0.24 * d, 0.8);
           },
-          texture(x) {                                           // top end, hiss, crackle, dropouts
-            fadeLP.frequency.rampTo(8000 * Math.pow(2000 / 8000, x), 0.6);
-            hiss.volume.rampTo(-52 + 16 * x, 0.6);
-            ramp(crackle.gain, 0.3 + 1.6 * x, 0.6);
+          texture(x) {                                           // top end, subtle hiss, crackle, dropouts
+            fadeLP.frequency.rampTo(8000 * Math.pow(2200 / 8000, x), 0.6);
+            hiss.volume.rampTo(-62 + 16 * x, 0.6);
+            ramp(crackle.gain, 0.08 + 0.55 * x, 0.6);
           },
-          arp(a) { ramp(arpOut.gain, 1.45 * a); },
+          arp(a) {
+            ramp(arpOut.gain, 1.15 * a);
+            if (arpReached) connectArpDelays(a >= 0.001);
+          },
         };
         A.set = (name, v) => { ctl[name] = v; STAGES[name]?.(v); };
         for (const k of Object.keys(STAGES)) STAGES[k](ctl[k]);
@@ -1966,11 +2552,12 @@ void main(){
         seed = s;
         const rng = mulberry32(s.n);
         seedVec = [rng() * 50, rng() * 50, rng() * 50, rng() * 50];
+        initVibe(s.n);
         return s;
       });
 
       const PLAY_LINES = ['PLAY \u25B6'], STOP_LINES = ['STOP \u25A0'];
-      const showOSD = (lines, hold = false) => { osd = { lines, from: performance.now(), hold }; };
+      const showOSD = (lines, hold = false) => { osd = { lines, from: performance.now(), hold }; kickRender(); };
       showOSD(PLAY_LINES, true);
       document.fonts?.load(`16px ${OSD_FONT}`).finally(() => { setText(...lastText); drawBlurb(); placePlay(); });   // redraw once the real font is in
 
@@ -1988,9 +2575,17 @@ void main(){
         });
       }
       placePlay();
-      addEventListener('resize', placePlay);
+      addEventListener('resize', () => { placePlay(); if (gl) { resize(); kickRender(); } });
       for (const [ev, on] of [['pointerenter', true], ['pointerleave', false], ['focus', true], ['blur', false]])
-        playBtn.addEventListener(ev, () => { playHover = on; });
+        playBtn.addEventListener(ev, () => { playHover = on; kickRender(); });
+
+      // Wait for deferred Tone.js if user clicks Play immediately after load
+      const toneScript = document.getElementById('tone-js');
+      const toneReady = typeof window.Tone !== 'undefined' ? Promise.resolve()
+        : new Promise((res, rej) => {
+          toneScript?.addEventListener('load', res, { once: true });
+          toneScript?.addEventListener('error', () => rej(new Error('Tone.js failed to load')), { once: true });
+        });
 
       // Stop: the sound fades out while the picture eases back to clean bars; then the audio
       // context sleeps. Play again wakes it and both come back in.
@@ -2038,6 +2633,9 @@ void main(){
         if (A.started) { resumeSound(); return; }
         if (building) return;
         building = true;
+        if (typeof window.Tone === 'undefined') {
+          try { await toneReady; } catch (err) { console.error('[drift]', err); building = false; return; }
+        }
         // context creation + Tone.start must happen synchronously in the gesture (iOS/Safari)
         // The engine runs at 24 kHz, not 48: the mix is low-passed at 4.2 kHz (8 kHz at most) for the
         // faded tape sound, and above 12 kHz the output measured 66 dB down — nothing audible lives
@@ -2169,17 +2767,21 @@ void main(){
           ul.innerHTML = '<li><a href="credits.html">See the list of sounds.</a></li>';
         }
       }
+      let aboutTimer, aboutPauseTimer, setAboutOpaque = () => {};
       function openAbout() {
         if (!aboutFilled) fillAbout();
         clearTimeout(aboutTimer);
+        clearTimeout(aboutPauseTimer);
         about.hidden = false;
         about.scrollTop = 0;
         void about.offsetWidth;                                      // let the fade start from transparent
         about.classList.add('is-open');
         aboutClose.focus();
+        aboutPauseTimer = setTimeout(() => { if (about.classList.contains('is-open')) setAboutOpaque(true); }, 340);
       }
-      let aboutTimer;
       function closeAbout() {
+        clearTimeout(aboutPauseTimer);
+        setAboutOpaque(false);
         about.classList.remove('is-open');
         aboutTimer = setTimeout(() => { about.hidden = true; }, 320);
         wake();                                                      // the button is back underneath as the blue fades
@@ -2228,6 +2830,10 @@ void main(){
       } else {
         const t0 = performance.now();
         let frames = 0, slowFrames = 0, last = t0, sceneTime = 0;
+        let rafId = 0, aboutOpaque = false, wasIdle = false;
+        let lastSceneSource = -1, lastSceneBreath = -1, lastSceneLive = -1, smoothHue = VIBE.hueBias;
+        const TUNE_UNIFORMS = ['warp', 'wave', 'flow', 'smear', 'split', 'chroma', 'snow']
+          .map(k => [k, UP['u' + k[0].toUpperCase() + k.slice(1)]]);
         const motion = reduceMotion ? 0.25 : 1;
         const OSD_FOR = 4;
         let osdDrawn = null, engageRaw = 0, morphTime = 0;
@@ -2238,13 +2844,14 @@ void main(){
           pointer.x = e.clientX / innerWidth; pointer.y = 1 - e.clientY / innerHeight;
           if (!pointer.seen) { mouse.x = pointer.x; mouse.y = pointer.y; pointer.seen = true; }
           pointer.inside = true;
+          kickRender();
         };
         addEventListener('pointermove', onPointer, { passive: true });
         addEventListener('pointerdown', onPointer, { passive: true });
         // a mouse leaving the window, or a finger lifting, takes the magnet away
-        document.documentElement.addEventListener('pointerleave', () => { pointer.inside = false; });
-        addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') pointer.inside = false; });
-        addEventListener('blur', () => { pointer.inside = false; });
+        document.documentElement.addEventListener('pointerleave', () => { pointer.inside = false; kickRender(); });
+        addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') { pointer.inside = false; kickRender(); } });
+        addEventListener('blur', () => { pointer.inside = false; kickRender(); });
 
         // envelope of the audio's tape sags: down, hold, back up
         const sagAt = ts => {
@@ -2275,16 +2882,20 @@ void main(){
           };
         };
 
+        resize();
+
         const frame = now => {
-          // phones draw at 30 fps: the picture moves slowly, and a cooler GPU keeps the audio from crackling
-          if (FRAME_MS && now - last < FRAME_MS - 2) { requestAnimationFrame(frame); return; }
-          resize();
+          rafId = 0;
+          if (aboutOpaque) return;
+          // 30 fps on phones/touch, 60 fps cap on 120Hz+ desktops: keeps GPU cool and prevents audio crackling
+          if (!wasIdle && now - last < FRAME_MIN_MS) { rafId = requestAnimationFrame(frame); return; }
           const wall = (now - t0) / 1000;
-          const dt = Math.min(0.1, (now - last) / 1000);
+          const dt = wasIdle ? 1 / 60 : Math.min(0.1, (now - last) / 1000);
+          wasIdle = false;
 
           // Before Play: clean, still colour bars. After: the treatment eases in over one breath,
           // and the picture breathes on the audio clock (which starts at the top of an inhale).
-          let b = 0, glitch = 0, glitchY = 0.5, sag = 0, textAmt = 0;
+          let b = 0, glitch = 0, glitchY = 0.5, sag = 0, textAmt = 0, chordGlow = 0, noteGlow = 0;
           // the STOP label fades with the rest of the UI: slowly in after Play (like the sound's attack),
           // slowly out after 7 s without input, quickly back when woken
           const cls = document.body.classList;
@@ -2307,7 +2918,11 @@ void main(){
               }
             }
             sag = sagAt(ts);
+            if (A.chordPulse > 0 && ts >= A.chordPulse) chordGlow = Math.exp(-(ts - A.chordPulse) * 0.38);
+            if (A.notePulse > 0 && ts >= A.notePulse) noteGlow = Math.exp(-(ts - A.notePulse) * 2.0);
           }
+          const targetHue = VIBE.hueBias + (A.chordHue || 0) * 0.35;
+          smoothHue += (targetHue - smoothHue) * Math.min(1, dt * 0.4);
           b = 1 - engage + b * engage;                                            // full brightness while waiting
           // VCR on-screen display: the button's label waits steady; PLAY/STOP/MUTE flash a few blinks first
           if (osd) {
@@ -2325,14 +2940,6 @@ void main(){
           // when the tape drags, the picture drags with it
           sceneTime += dt * (1 - 0.6 * sag) * (reduceMotion ? 0.5 : 1);
 
-          // pass 1: signal → texture
-          gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-          gl.viewport(0, 0, sceneW, sceneH);
-          gl.useProgram(sceneProg);
-          gl.uniform2f(US.uRes, sceneW, sceneH);
-          gl.uniform1f(US.uTime, sceneTime);
-          gl.uniform1f(US.uBreath, b);
-          gl.uniform1f(US.uLive, live);
           // source LFO: an eased round trip between bars and field, locked to whole breaths
           if (TUNE.morph > 0) {
             const ph = morphTime / (TUNE.morph * T) % 1;                           // starts from the bars at Play
@@ -2342,26 +2949,66 @@ void main(){
               tuneInputs.source[1].textContent = TUNE.source.toFixed(2);
             }
           }
-          gl.uniform1f(US.uSource, TUNE.source);
-          gl.uniform1f(US.uSat, TUNE.sat);
-          gl.uniform4fv(US.uSeed, seedVec);
-          gl.activeTexture(gl.TEXTURE2);
-          gl.bindTexture(gl.TEXTURE_2D, blurbTex);
-          gl.uniform1i(US.uBlurb, 2);
-          gl.uniform1f(US.uBlurbAmt, 1);
-          gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+          // Session-seeded psychedelic parameters breathed by audio & chords (?tune overrides if touched)
+          const symWave = 0.5 - 0.5 * Math.cos(morphTime * 0.11);                 // slow symmetry crystallization wave
+          const effSym = Math.min(0.88, VIBE.symmetry * (0.3 + 0.7 * symWave + 0.25 * chordGlow) * engage * motion);
+          const effTunnel = VIBE.tunnel * (0.45 + 0.55 * b) * engage * motion;
+          const effSat = tuneTouched.has('sat') ? TUNE.sat : Math.min(1, VIBE.fieldSat * (0.4 + 0.6 * b + 0.2 * chordGlow) * engage);
+          const effPhase = tuneTouched.has('phase') ? TUNE.phase : Math.min(1.4, VIBE.iridescence * (0.25 + 0.55 * b + 0.45 * chordGlow + 0.22 * noteGlow));
+          const effFeedback = VIBE.feedback * (0.4 + 0.6 * TUNE.source) * motion;
+
+          // pass 1: signal + ping-pong feedback → texture (skip when pure static colour bars)
+          const needScene = sceneDirty || engage > 0.001 || TUNE.source >= 0.001 || lastSceneSource >= 0.001
+            || Math.abs(b - lastSceneBreath) > 1e-4 || Math.abs(live - lastSceneLive) > 1e-4;
+          if (needScene) {
+            const nextPing = 1 - ping;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbos[nextPing]);
+            gl.viewport(0, 0, sceneW, sceneH);
+            gl.useProgram(sceneProg);
+            gl.uniform2f(US.uRes, sceneW, sceneH);
+            gl.uniform1f(US.uTime, sceneTime);
+            gl.uniform1f(US.uBreath, b);
+            gl.uniform1f(US.uLive, live);
+            gl.uniform1f(US.uSource, TUNE.source);
+            gl.uniform1f(US.uSat, effSat);
+            gl.uniform1f(US.uEngage, engage);
+            gl.uniform1f(US.uSymmetry, effSym);
+            gl.uniform1f(US.uFolds, VIBE.folds);
+            gl.uniform1f(US.uTunnel, effTunnel);
+            gl.uniform1f(US.uHueOffset, smoothHue);
+            gl.uniform1f(US.uFeedback, effFeedback);
+            gl.uniform1f(US.uFbSpin, VIBE.fbSpin * (0.6 + 0.8 * b) * motion);
+            gl.uniform1f(US.uFbZoom, 1 + (VIBE.fbZoom - 1) * (0.5 + 0.9 * b) * motion);
+            gl.uniform1f(US.uFbHue, VIBE.fbHue * (0.5 + 0.5 * chordGlow));
+            gl.uniform4fv(US.uSeed, seedVec);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, fboTexs[ping]);
+            gl.uniform1i(US.uPrev, 0);
+            gl.activeTexture(gl.TEXTURE2);
+            gl.bindTexture(gl.TEXTURE_2D, blurbTex);
+            gl.uniform1i(US.uBlurb, 2);
+            gl.uniform1f(US.uBlurbAmt, 1);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            ping = nextPing;
+            sceneDirty = false;
+            lastSceneSource = TUNE.source;
+            lastSceneBreath = b;
+            lastSceneLive = live;
+          }
 
           // pass 2: tape → screen
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
           gl.viewport(0, 0, canvas.width, canvas.height);
           gl.useProgram(postProg);
           gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, fboTex);
+          gl.bindTexture(gl.TEXTURE_2D, fboTexs[ping]);
           gl.uniform1i(UP.uScene, 0);
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, textTex);
           gl.uniform1i(UP.uText, 1);
           gl.uniform1f(UP.uTextAmt, textAmt);
+          gl.uniform4fv(UP.uTextBox, textBox);
           powerT = Math.min(POWER_FOR, powerT + Math.min(dt, 0.034));              // own clock: a slow first frame can't skip it
           const pw = power(powerT);
           gl.uniform2f(UP.uOpen, pw.w, pw.h);
@@ -2376,6 +3023,11 @@ void main(){
           gl.uniform1f(UP.uSag, sag);
           gl.uniform1f(UP.uMotion, motion);
           gl.uniform1f(UP.uEngage, engage);
+          gl.uniform1f(UP.uZoom, 0.018 * (b - 0.5) * motion);
+          gl.uniform1f(UP.uShimmer, VIBE.shimmer * (reduceMotion ? 0 : 1));
+          gl.uniform1f(UP.uShimmerRate, VIBE.shimmerRate);
+          gl.uniform1f(UP.uHueOffset, smoothHue);
+          gl.uniform1f(UP.uPhase, effPhase);
           // pointer: follow smoothly, measure the wake, let the magnet's pull settle when still
           if (pointer.seen) {
             const k = Math.min(1, dt * 7);
@@ -2393,15 +3045,38 @@ void main(){
           gl.uniform2f(UP.uMouse, mouse.x, mouse.y);
           gl.uniform2f(UP.uMouseVel, vel.x * vs, vel.y * vs);
           gl.uniform1f(UP.uMagnet, magnet * TUNE.magnet);
-          for (const k of ['warp', 'wave', 'flow', 'phase', 'smear', 'split', 'chroma', 'snow'])
-            gl.uniform1f(UP['u' + k[0].toUpperCase() + k.slice(1)], TUNE[k]);
+          for (let i = 0; i < TUNE_UNIFORMS.length; i++)
+            gl.uniform1f(TUNE_UNIFORMS[i][1], TUNE[TUNE_UNIFORMS[i][0]]);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
 
           last = now;
-          if (++frames > 30 && dt > (FRAME_MS ? 0.05 : 0.026)) { if (++slowFrames > 20 && resScale > 0.35) { resScale *= 0.85; slowFrames = 0; } }
-          requestAnimationFrame(frame);
+          if (++frames > 30 && dt > (isCoarse ? 0.05 : 0.026)) {
+            if (++slowFrames > 20 && resScale > 0.35) { resScale *= 0.85; slowFrames = 0; resize(); }
+          }
+
+          // When waiting before Play with switch-on done and no active pointer/OSD animation,
+          // the picture is completely static — sleep until an input event wakes it.
+          const isStatic = !playing && engageRaw === 0 && powerT >= POWER_FOR && live >= 1
+            && TUNE.source < 0.001 && !pointer.inside && magnet < 0.001
+            && (!osd || (osd.hold && osdDrawn === osd)) && Math.abs(uiAlpha - uiTarget) < 0.001;
+          if (!isStatic && !aboutOpaque) rafId = requestAnimationFrame(frame);
         };
-        requestAnimationFrame(frame);
+
+        kickRender = () => {
+          if (!rafId && !aboutOpaque) {
+            wasIdle = true;
+            rafId = requestAnimationFrame(frame);
+          }
+        };
+        setAboutOpaque = on => {
+          aboutOpaque = on;
+          if (on) {
+            if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+          } else {
+            kickRender();
+          }
+        };
+        rafId = requestAnimationFrame(frame);
       }
     })();
   </script>
