@@ -726,7 +726,7 @@
        *    flow field that breathes with the audio. Each colour channel is smeared
        *    along the flow by a different amount (dispersion), so bends split into
        *    soft rainbows; edges across the flow get thin iridescent contours. Then
-       *    colour snow and a rounded CRT. Nothing works per scanline.
+       *    a rounded CRT. Nothing works per scanline.
        *
        *  Open with ?tune for sliders.
        * ------------------------------------------------------------------ */
@@ -741,12 +741,11 @@
         smear: 1,      // how far the dispersion trails
         split: 2,      // how far the colour channels separate
         chroma: 1.34,  // colour intensity after dispersion
-        snow: 0.73,    // coloured speckle and grain
         magnet: 1,     // how strongly the pointer bends the picture
       };
       const TUNE_RANGES = {
         morph: [0, 12, 0.5], source: [0, 1, 0.01], sat: [0, 1, 0.01], warp: [0, 4, 0.01], wave: [0.3, 6, 0.05], flow: [0, 1, 0.005],
-        phase: [0, 2, 0.01], smear: [0, 2, 0.01], split: [0, 4, 0.01], chroma: [0, 2, 0.01], snow: [0, 1, 0.01], magnet: [0, 2, 0.01],
+        phase: [0, 2, 0.01], smear: [0, 2, 0.01], split: [0, 4, 0.01], chroma: [0, 2, 0.01], magnet: [0, 2, 0.01],
       };
 
       // Per-session psychedelic / hypnotic intensities, seeded deterministically from live solar wind
@@ -898,7 +897,7 @@ uniform vec2 uRes;
 uniform float uTime, uBreath, uGlitch, uGlitchY, uSag, uMotion, uEngage;
 uniform vec2 uMouse, uMouseVel;     // smoothed pointer (0..1, y up) and its velocity per second
 uniform float uMagnet;              // 0 = no pointer, rises when it moves
-uniform float uWarp, uWave, uFlow, uPhase, uSmear, uSplit, uChroma, uSnow;
+uniform float uWarp, uWave, uFlow, uPhase, uSmear, uSplit, uChroma;
 uniform sampler2D uText;
 uniform float uTextAmt;
 uniform vec4 uTextBox;              // bounding box (minU, minV, maxU, maxV) of drawn OSD text
@@ -1023,16 +1022,9 @@ void main(){
     col = mix(col, ink * (0.45 + 0.55 * tx / max(amt, 1e-3)), clamp(amt + glow * 0.1, 0.0, 1.0) * uTextAmt);
   }
 
-  // a dropout also loses the colour for a moment, and the band fills with snow
+  // a dropout also loses the colour for a moment
   if (uGlitch > 0.001) {
     col = mix(col, vec3(luma(col)) * (1.0 - 0.25 * band), uGlitch * 0.65);
-  }
-  // snow: fine coloured speckle and a little luma grain (per pixel, never per line)
-  float snow = uSnow * uEngage * (1.0 + uGlitch * 1.5 + band * 6.0);
-  if (snow > 0.001) {
-    float sn = hash(gl_FragCoord.xy * 0.5 + fract(t * 24.13) * 91.0);
-    col = mix(col, hue(hash(gl_FragCoord.xy + fract(t * 17.0) * 13.0)) * 0.9, step(1.0 - snow * 0.04, sn));
-    col += (sn - 0.5) * 0.07 * snow;
   }
 
   // switch-on: nothing outside the opening raster; inside, too bright and colourless until the tube settles
@@ -1180,7 +1172,7 @@ void main(){
           'uSymmetry', 'uFolds', 'uTunnel', 'uHueOffset', 'uFeedback', 'uFbSpin', 'uFbZoom', 'uFbHue',
           'uSeed', 'uBlurb', 'uPrev', 'uBlurbAmt'], US);
         postProg = link(POST, ['uScene', 'uRes', 'uTime', 'uBreath', 'uGlitch', 'uGlitchY', 'uSag', 'uMotion', 'uEngage', 'uMouse', 'uMouseVel', 'uMagnet',
-          'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uSnow', 'uText', 'uTextAmt', 'uTextBox', 'uOpen', 'uBeam', 'uGain', 'uTint',
+          'uWarp', 'uWave', 'uFlow', 'uPhase', 'uSmear', 'uSplit', 'uChroma', 'uText', 'uTextAmt', 'uTextBox', 'uOpen', 'uBeam', 'uGain', 'uTint',
           'uZoom', 'uShimmer', 'uShimmerRate', 'uHueOffset'], UP);
 
         const buf = gl.createBuffer();
@@ -1211,9 +1203,14 @@ void main(){
       let resScale = (isSmall ? 0.6 : 0.8) * Math.min(devicePixelRatio || 1, 2);
       const SCENE_RATIO = 0.5;
       let sceneW = 0, sceneH = 0;
+      // The tape pass does ~20 texture reads a pixel. At 0.8 × DPR 2 a laptop screen is ~3.8 M pixels and a
+      // 5K display ~9.4 M, far past what a picture this soft needs, and the GPU heat comes out of the same
+      // power budget the audio thread runs on. Ceiling it: screens up to ~1440p are unaffected.
+      const MAX_PX = 3.0e6;
       function resize() {
-        const w = Math.max(2, Math.round(innerWidth * resScale));
-        const h = Math.max(2, Math.round(innerHeight * resScale));
+        const s = resScale * Math.min(1, Math.sqrt(MAX_PX / (innerWidth * innerHeight * resScale * resScale)));
+        const w = Math.max(2, Math.round(innerWidth * s));
+        const h = Math.max(2, Math.round(innerHeight * s));
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; setText(...lastText); drawBlurb(); }
         // never coarser than the 270-dot text raster, and cap at 540 (exact 2x the 270-dot raster)
         // so HiDPI screens don't waste fill-rate evaluating 48-hash fbm at near-1080p
@@ -1266,7 +1263,7 @@ void main(){
        * ------------------------------------------------------------------ */
       const A = { started: false, startAt: 0, dropouts: [], sags: [], muted: false, chordPulse: -99, chordHue: 0, notePulse: -99 };
       // Listener-facing sound controls (0..1). Defaults are the house sound.
-      const ctl = { character: 0.15, movement: 0.35, diffusion: 0.55, texture: 0.30, arp: 0.6 };
+      const ctl = { character: 0.15, movement: 0.35, diffusion: 0.55, texture: 0.30 };
 
       // Chord vocabulary, voiced around C (upper notes G3–D5, bass separate); the seed's key transposes it.
       // Open, consonant voicings (Kyle Bobby Dunn / Stars of the Lid / 90s rompler pads): wide 5ths,
@@ -1289,7 +1286,7 @@ void main(){
         bVI: { bass: 44, notes: [56, 60, 63, 67, 72] }, // Abmaj7 — wide cinematic warmth
         bVII: { bass: 46, notes: [55, 60, 62, 65, 72] }, // Bb6/9 — modal glow
       };
-      // Where the harmony sits: an octave below the voicings above, so pads, rompler, arp and glass
+      // Where the harmony sits: an octave below the voicings above, so pads, rompler and glass
       // live in the mid-range. The bass (sub) stays put — an octave lower would be below hearing.
       const REGISTER = -12;
       // Progressions, two breaths per chord. Built around shared pedal tones (1 & 5) so 9–10 s reverb
@@ -1440,12 +1437,6 @@ void main(){
           else if (typeof Tone.connect === 'function') Tone.connect(src, dst);
           else src.connect(unwrapIn(dst));
         };
-        const disconnectAny = (src, dst) => {
-          if (isToneNode(src)) src.disconnect(dst);
-          else if (!isToneNode(dst)) src.disconnect(dst);
-          else if (typeof Tone.disconnect === 'function') Tone.disconnect(src, dst);
-          else src.disconnect(unwrapIn(dst));
-        };
         const link = (...nodes) => {
           for (let i = 0; i < nodes.length - 1; i++) connectAny(nodes[i], nodes[i + 1]);
           return nodes[nodes.length - 1];
@@ -1457,6 +1448,73 @@ void main(){
           param.cancelScheduledValues(now);
           param.setValueAtTime(param.value, now);
           param.linearRampToValueAtTime(v, now + t);
+        };
+        const expRamp = (param, v, t = 0.4) => {                // Tone ramps frequencies exponentially
+          const now = raw.currentTime;
+          param.cancelScheduledValues(now);
+          param.setValueAtTime(param.value, now);
+          param.exponentialRampToValueAtTime(v, now + t);
+        };
+
+        /* Native stand-ins for the Tone effects used here: the same signal paths, sample for sample.
+         * Tone builds every effect around a dry/wet crossfade (a WaveShaper, a StereoPanner and a
+         * splitter, even at 100% wet), extra splitters and merges, and Signal objects: each one a
+         * ConstantSource that runs for the life of the page and drives its parameter at audio rate.
+         * Its LFOs are scaled through more of them. That came to well over a hundred always-on nodes
+         * for the audio thread to pull every render quantum; these use only what the sound needs. */
+        const stereoIn = () => {                                // like Tone's stereo effects: mono comes in on both sides
+          const g = mkGain(1); g.channelCount = 2; g.channelCountMode = 'explicit'; return g;
+        };
+        // Tone's equal-power dry/wet (a CrossFade at `wet`): dry · cos(wet·π/2) + wet · sin(wet·π/2)
+        const wetDry = (input, wetSrc, wet) => {
+          if (wet >= 1) return wetSrc;
+          const out = mkGain(1);
+          link(input, mkGain(Math.cos(wet * Math.PI / 2)), out);
+          link(wetSrc, mkGain(Math.sin(wet * Math.PI / 2)), out);
+          return out;
+        };
+        // Tone.Chorus (sine, spread 180, no feedback): two short delays swung in opposite directions
+        const mkChorus = ({ frequency, delayTime, depth, wet }) => {
+          const input = stereoIn(), split = raw.createChannelSplitter(2), merge = raw.createChannelMerger(2);
+          const center = delayTime / 1000;
+          const dL = raw.createDelay(1), dR = raw.createDelay(1);
+          dL.delayTime.value = center; dR.delayTime.value = center;
+          const lfo = mkLfo(frequency, 0), mirror = mkGain(-1);   // the right side is the left's mirror image
+          lfo.out.connect(dL.delayTime); lfo.out.connect(mirror); mirror.connect(dR.delayTime);
+          input.connect(split); split.connect(dL, 0); split.connect(dR, 1);
+          dL.connect(merge, 0, 0); dR.connect(merge, 0, 1);
+          const setDepth = (d, t = 0.3) => ramp(lfo.gain, center * d, t);
+          setDepth(depth, 0.01);
+          return { input, output: wetDry(input, merge, wet), setDepth };
+        };
+        // Tone.PingPongDelay (100% wet): the left echo crosses to the right; the right, after a
+        // pre-delay of the same length, crosses back. One delay-time signal drives all three lines.
+        const mkPingPong = ({ delayTime, maxDelay, feedback }) => {
+          const input = stereoIn(), split = raw.createChannelSplitter(2), merge = raw.createChannelMerger(2);
+          const dL = raw.createDelay(maxDelay), dR = raw.createDelay(maxDelay), dPre = raw.createDelay(maxDelay);
+          const time = raw.createConstantSource();
+          time.offset.value = delayTime;
+          for (const d of [dL, dR, dPre]) { d.delayTime.value = 0; time.connect(d.delayTime); }
+          time.start();
+          const fbL = mkGain(feedback), fbR = mkGain(feedback);
+          input.connect(split); split.connect(dL, 0); split.connect(dPre, 1); dPre.connect(dR);
+          dL.connect(fbL); fbL.connect(dR); dR.connect(fbR); fbR.connect(dL);
+          dL.connect(merge, 0, 0); dR.connect(merge, 0, 1);
+          return { input, output: merge, delayTime: time.offset, setFeedback: (v, t) => { ramp(fbL.gain, v, t); ramp(fbR.gain, v, t); } };
+        };
+        // Tone.FeedbackDelay: an echo fed back into itself, mixed with the dry signal
+        const mkFeedbackDelay = ({ delayTime, maxDelay = 1, feedback, wet }) => {
+          const input = mkGain(1), d = raw.createDelay(Math.max(maxDelay, delayTime)), fb = mkGain(feedback);
+          d.delayTime.value = delayTime;
+          input.connect(d); d.connect(fb); fb.connect(d);
+          return { input, output: wetDry(input, d, wet), delayTime: d.delayTime };
+        };
+        // Tone.AutoFilter (sine, depth 1): a filter swept linearly between base and base · 2^octaves
+        const mkAutoFilter = ({ frequency, baseFrequency, octaves, type, Q }) => {
+          const lo = baseFrequency, hi = baseFrequency * 2 ** octaves;
+          const f = mkFilter(type, (lo + hi) / 2, Q);
+          mkLfo(frequency, (hi - lo) / 2).out.connect(f.frequency);
+          return f;
         };
 
         /* --- tape chain --- */
@@ -1490,7 +1548,10 @@ void main(){
 
         const satDrive = mkGain(0.92);
         const sat = new Tone.WaveShaper(x => Math.tanh(x * 1.05) / Math.tanh(1.05), 4096);
-        sat.oversample = '2x';
+        // No oversampling: at 24 kHz, aliasing needs input above ~4 kHz, and almost nothing that reaches
+        // the shaper gets there (pads ≤1.75 kHz, glass 3.2k, crackle 3.6k; hiss joins later).
+        // What little folds back lands above 6 kHz, where headLP and fadeLP take it out.
+        sat.oversample = 'none';
         const satOut = mkGain(0.9);
         const bloom = mkFilter('peaking', 240, 0.7);      // low-mid weight (CHARACTER)
         bloom.gain.value = 0;
@@ -1503,13 +1564,22 @@ void main(){
         // the faded top end of a tape that's been copied a few times: a gentle, non-resonant
         // 12 dB/oct roll-off on the whole mix, hiss included, after the head filter
         const MAIN_LP = 4200;
-        const fadeLP = new Tone.Filter({ frequency: MAIN_LP, type: 'lowpass', rolloff: -12, Q: 0.5 });
-        // below ~250 Hz everything is folded to mono, like a record; only the top keeps its width
-        const msSplit = new Tone.MidSideSplit(), msMerge = new Tone.MidSideMerge();
+        const fadeLP = mkFilter('lowpass', MAIN_LP, 0.5);
+        // below ~250 Hz everything is folded to mono, like a record; only the top keeps its width.
+        // The mid, (L+R)/2, goes to both sides; the side, (L−R)/2, is high-passed, breathed, and added
+        // back to the left and taken from the right (what Tone's MidSideSplit/Merge pair works out to).
+        const msIn = stereoIn(), msSplit = raw.createChannelSplitter(2), msOut = raw.createChannelMerger(2);
+        const monoGain = v => { const g = mkGain(v); g.channelCount = 1; g.channelCountMode = 'explicit'; return g; };
+        const msMid = monoGain(0.5), msSide = monoGain(0.5), msInvR = mkGain(-1), msInvS = mkGain(-1);
         const sideHP = mkFilter('highpass', 250);
         const sideBreath = mkGain(1);                               // Mid/Side stereo room-breathing
-        msSplit.mid.connect(msMerge.mid); link(msSplit.side, sideHP, sideBreath, msMerge.side);
-        link(tapeIn, wowDelay, satDrive, sat, satOut, bloom, headLP, lowCut, glue, dropout, msSplit);
+        msIn.connect(msSplit);
+        msSplit.connect(msMid, 0); msSplit.connect(msMid, 1);
+        msSplit.connect(msSide, 0); msSplit.connect(msInvR, 1); msInvR.connect(msSide);
+        link(msSide, sideHP, sideBreath);
+        msMid.connect(msOut, 0, 0); msMid.connect(msOut, 0, 1);
+        sideBreath.connect(msOut, 0, 0); sideBreath.connect(msInvS); msInvS.connect(msOut, 0, 1);
+        link(tapeIn, wowDelay, satDrive, sat, satOut, bloom, headLP, lowCut, glue, dropout, msIn);
         // The limiter is too slow for the fastest peaks, which went over full scale and were chopped flat by
         // the output: audible clicks. This leaves everything under 0.75 alone and rounds the rest off below 0.98.
         // (A shaper's curve only covers -1..1, so the signal goes in at a third and the curve makes it up.)
@@ -1518,7 +1588,7 @@ void main(){
           const x = v * 3, a = Math.abs(x), K = 0.75, R = 0.98 - K;
           return a <= K ? x : Math.sign(x) * (K + R * Math.tanh((a - K) / R));
         }, 8193);
-        link(msMerge, master, fadeLP, limiter, ceilIn, ceiling, Tone.getDestination());
+        link(msOut, master, fadeLP, limiter, ceilIn, ceiling, Tone.getDestination());
 
         // hiss lives on the tape itself, so it stays through dropouts (whisper-soft by default)
         const hiss = new Tone.Noise({ type: 'pink', volume: -56 }).start();
@@ -1531,10 +1601,20 @@ void main(){
         const reverbIn = mkFilter('highpass', 220);
         const convolver = raw.createConvolver();
         convolver.buffer = makeIR(raw, rng, 9, 0.07, 0.7, 0.12, 6.9 * 9 / T); // breath-long tail's slope, cut where ~40 dB down
-        const verbDrift = new Tone.Chorus({ frequency: 0.07, delayTime: 6, depth: 0.8, spread: 180, wet: 0.6 }).start();
+        const verbDrift = mkChorus({ frequency: 0.07, delayTime: 6, depth: 0.8, wet: 0.6 });
         const verbReturn = mkGain(0.6);
-        const verbWide = new Tone.StereoWidener(0.68);            // the space is wider than the instruments
-        link(reverbIn, convolver, verbDrift, verbWide, verbReturn, tapeIn);
+        // the space is wider than the instruments: Tone's StereoWidener at width w is the matrix
+        // L' = L + (1 − 2w)·R, R' = R + (1 − 2w)·L
+        const VERB_WIDTH = 0.68;
+        const verbWide = stereoIn(), vwSplit = raw.createChannelSplitter(2), vwOut = raw.createChannelMerger(2);
+        const vwToL = mkGain(1 - 2 * VERB_WIDTH), vwToR = mkGain(1 - 2 * VERB_WIDTH);
+        verbWide.connect(vwSplit);
+        vwSplit.connect(vwOut, 0, 0); vwSplit.connect(vwOut, 1, 1);
+        vwSplit.connect(vwToR, 0); vwToR.connect(vwOut, 0, 1);
+        vwSplit.connect(vwToL, 1); vwToL.connect(vwOut, 0, 0);
+        link(reverbIn, convolver, verbDrift.input);
+        link(verbDrift.output, verbWide);
+        link(vwOut, verbReturn, tapeIn);
         const reverb = reverbIn;
 
         // shimmer: a faint octave-up copy of the pads that only ever enters the reverb (no loop back),
@@ -1549,20 +1629,22 @@ void main(){
          * A plain stereo ping-pong delay: echoes fade out on their own (feedback well under 1),
          * get filtered so they sit behind the dry sound, then pass into the main reverb. */
         const delayIn = mkGain(1);
-        const echo = new Tone.PingPongDelay({ delayTime: T / 8, maxDelay: T / 8 + 0.05, feedback: 0.32, wet: 1 }); // echoes land on breath subdivisions
+        const echo = mkPingPong({ delayTime: T / 8, maxDelay: T / 8 + 0.05, feedback: 0.32 }); // echoes land on breath subdivisions
         const echoHP = mkFilter('highpass', 160);
         const echoLP = mkFilter('lowpass', 2400);
         const echoOut = mkGain(1.8);
         const echoWarble = mkLfo(0.31, 0.0025);
-        connectAny(echoWarble.out, echo.delayTime);             // repeats drift in pitch, like a tape echo
-        link(delayIn, echo, echoHP, echoLP, echoOut, tapeIn);
+        echoWarble.out.connect(echo.delayTime);                 // repeats drift in pitch, like a tape echo
+        link(delayIn, echo.input);
+        link(echo.output, echoHP, echoLP, echoOut, tapeIn);
         sendTo(echoOut, 0.5, reverb);                             // echoes dissolve into the reverb
 
         /* --- pads --- */
         const padFilter = mkFilter('lowpass', 420, 0.45);
-        const chorus = new Tone.Chorus({ frequency: 0.25, delayTime: 4.5, depth: 0.55, spread: 180, wet: 0.55 }).start();
+        const chorus = mkChorus({ frequency: 0.25, delayTime: 4.5, depth: 0.55, wet: 0.55 });
         const padGain = mkGain(0.62);
-        link(padFilter, chorus, padGain, tapeIn);
+        link(padFilter, chorus.input);
+        link(chorus.output, padGain, tapeIn);
         padGain.connect(reverb); padGain.connect(shimmerIn);
 
         const padA = new Tone.PolySynth(Tone.Synth, {
@@ -1703,10 +1785,10 @@ void main(){
           envelope: { attack: 0.06, decay: 2.4, sustain: 0, release: 3 },
           modulationEnvelope: { attack: 0.05, decay: 0.6, sustain: 0, release: 0.6 },
         });
-        const glassDelay = new Tone.FeedbackDelay({ delayTime: 0.93, feedback: 0.42, wet: 0.4 });
-        link(glass, mkFilter('lowpass', 3200), glassDelay);
-        glassDelay.connect(reverb);
-        sendTo(glassDelay, 0.5, tapeIn);
+        const glassDelay = mkFeedbackDelay({ delayTime: 0.93, feedback: 0.42, wet: 0.4 });
+        link(glass, mkFilter('lowpass', 3200), glassDelay.input);
+        glassDelay.output.connect(reverb);
+        sendTo(glassDelay.output, 0.5, tapeIn);
 
         /* --- earth: stream, wind, dust --- */
         const waterGain = mkGain(1);
@@ -1717,7 +1799,7 @@ void main(){
         link(stream, mkFilter('lowpass', 460), mkFilter('highpass', 60), waterGain);
 
         const wind = new Tone.Noise({ type: 'pink', volume: -34 });
-        const windFilter = new Tone.AutoFilter({ frequency: 0.045, baseFrequency: 260, octaves: 2.4, filter: { type: 'bandpass', Q: 0.9, rolloff: -12 } }).start();
+        const windFilter = mkAutoFilter({ frequency: 0.045, baseFrequency: 260, octaves: 2.4, type: 'bandpass', Q: 0.9 });
         const windGain = mkGain(0.06);
         link(wind, windFilter, windGain, tapeIn);
 
@@ -1729,7 +1811,7 @@ void main(){
         /* --- delay sends --- */
         const send = (src, amt) => sendTo(src, amt, delayIn);
         send(padGain, 0.5);
-        send(glassDelay, 0.5);
+        send(glassDelay.output, 0.5);
 
         /* --- sequencing --- */
         const transport = Tone.getTransport();
@@ -1790,45 +1872,69 @@ void main(){
 
         // reverse swell: a soft hit of the NEXT chord through a reversed reverb, timed so the
         // backwards tail rises and cuts off just as that chord arrives — the inhale before a change.
-        // Built lazily (first needed at t = 25s) and disconnected while idle (~87% of the time).
+        // Its notes are known a whole chord (28 s) ahead, so it's rendered ahead of time in an OfflineAudioContext,
+        // which runs off the live audio thread, and played back as a recording. Same sound, but the live graph no
+        // longer runs a 3 s reverb and a synth into every chord change, where the audio was breaking up.
         const SWELL = 3;
-        const swellIn = mkGain(1);
         const swellLP = mkFilter('lowpass', 2600);
         const swellOut = mkGain(0.85);
         link(swellLP, swellOut, tapeIn);
         sendTo(swellOut, 0.4, reverb);
-        const swellSynth = new Tone.PolySynth(Tone.Synth, {
-          maxPolyphony: 8, volume: -14, oscillator: { type: 'triangle' },
-          envelope: { attack: 0.005, decay: 0.5, sustain: 0, release: 0.3 },
-        });
-        swellSynth.connect(swellIn);
-        let swellVerb = null, swellConnected = false, swellGen = 0;
-        const ensureSwellVerb = () => {
-          if (swellVerb) return swellVerb;
-          const ir = makeIR(raw, swellRng, SWELL, 0, 0.9, 0.25);
-          for (let c = 0; c < 2; c++) ir.getChannelData(c).reverse();
-          swellVerb = raw.createConvolver();
-          swellVerb.buffer = ir;
-          return swellVerb;
+        // Keep the polyphonic synths' voices instead of letting Tone throw them away. Once a second Tone trims
+        // spare voices down to about one more than its recent average of active notes. A chord sounds alone for
+        // most of its 28 s, so by the next change half the pad voices are gone and get rebuilt the moment the new
+        // chord overlaps the old one's release: ~40 nodes a note, ~300 in one burst at every chord change (measured),
+        // which is where the crackles were. Kept voices are reused; the counts top out well under maxPolyphony.
+        for (const ps of [padA, padB]) ps.context.clearInterval(ps._gcTimeout);
+        let swellIR = null;                                      // the reversed impulse, made once (as before)
+        const swellImpulse = () => {
+          if (!swellIR) {
+            const ir = makeIR(raw, swellRng, SWELL, 0, 0.9, 0.25);
+            swellIR = [0, 1].map(c => ir.getChannelData(c).slice().reverse());
+          }
+          return swellIR;
         };
-        setTimeout(ensureSwellVerb, 1800);
-        const swellInto = (at, next, nextTransportAt) => {
+        setTimeout(swellImpulse, 1800);
+        // The notes exactly as the Tone PolySynth that used to play them did: triangle, −14 dB, velocity 0.7,
+        // held 0.2 s; Tone's envelope (attack 5 ms linear, decay 0.5 s and release 0.3 s as its "exponential
+        // approach": setTarget with τ = ln(ramp + 1) / ln 200, held at 90% of the ramp, then linear to 0).
+        const SWELL_PEAK = 0.7 * 10 ** (-14 / 20);
+        const SWELL_LEN = SWELL + 0.6;                           // note (0.5 s) + reversed tail (3 s) + margin
+        const tau = ramp => Math.log(ramp + 1) / Math.log(200);
+        const swellInto = (at, next) => {
           const t = at - SWELL;
           if (t < Tone.now() + 0.05) return;
-          const gen = ++swellGen;
-          const connectAt = Math.max(0, nextTransportAt - SWELL - 0.15);
-          const disconnectAt = nextTransportAt + 1.0;
-          transport.scheduleOnce(() => {
-            const v = ensureSwellVerb();
-            if (!swellConnected) { swellIn.connect(v); v.connect(swellLP); swellConnected = true; }
-          }, connectAt);
-          transport.scheduleOnce(() => {
-            if (swellConnected && swellGen === gen) {
-              try { swellIn.disconnect(swellVerb); swellVerb.disconnect(swellLP); } catch (_) {}
-              swellConnected = false;
-            }
-          }, disconnectAt);
-          swellSynth.triggerAttackRelease(next.notes.slice(1, 5).map(n => hzc(n + 12, drift(at) + skew() * 0.5)), 0.2, t, 0.7);
+          const freqs = next.notes.slice(1, 5).map(n => hzc(n + 12, drift(at) + skew() * 0.5));
+          const sr = raw.sampleRate, ir = swellImpulse();
+          const oc = new Tone.OfflineContext(2, SWELL_LEN, sr).rawContext;
+          const irBuf = oc.createBuffer(2, ir[0].length, sr);
+          ir.forEach((d, c) => irBuf.getChannelData(c).set(d));
+          const verb = oc.createConvolver();
+          verb.buffer = irBuf;
+          verb.connect(oc.destination);
+          const atRelease = SWELL_PEAK * Math.exp(-(0.2 - 0.005) / tau(0.5));      // where the decay is at 0.2 s
+          const atHold = atRelease * Math.exp(-0.27 / tau(0.3));                    // and the release at 0.47 s
+          for (const f of freqs) {
+            const o = oc.createOscillator(), g = oc.createGain();
+            o.type = 'triangle'; o.frequency.value = f;
+            g.gain.setValueAtTime(1e-7, 0);
+            g.gain.linearRampToValueAtTime(SWELL_PEAK, 0.005);
+            g.gain.setTargetAtTime(0, 0.005, tau(0.5));
+            g.gain.setValueAtTime(atRelease, 0.2);
+            g.gain.setTargetAtTime(0, 0.2, tau(0.3));
+            g.gain.setValueAtTime(atHold, 0.47);
+            g.gain.linearRampToValueAtTime(0, 0.5);
+            o.connect(g); g.connect(verb);
+            o.start(0); o.stop(0.5);
+          }
+          oc.startRendering().then(buf => {
+            if (t < Tone.now() + 0.02) return;                   // rendered too late to come in on time
+            const s = raw.createBufferSource();
+            s.buffer = buf;
+            s.connect(swellLP);
+            s.onended = () => s.disconnect();
+            s.start(t);
+          }).catch(err => console.warn('[drift] swell render failed:', err));
         };
 
         // frozen pad: just before each change, the pads are let into a very long, dark reverb for a
@@ -1881,7 +1987,7 @@ void main(){
           sideBreath.gain.setValueCurveAtTime(c(sideBreathCurve, b => 1 - VIBE.roomBreath * 0.35 + VIBE.roomBreath * 0.9 * b), time, len);
 
           if (cycle % 2 === 0) {
-            if (cycle > 0) { nextChord(); tapeDip(time); if (cycle >= 4) maybeShiftArp(); }
+            if (cycle > 0) { nextChord(); tapeDip(time); }
             const hold = T * 2 - 2.5 - from;
             const det = (Math.random() - 0.5) * 4;
             padA.set({ detune: det }); padB.set({ detune: -det * 0.5 });
@@ -1902,12 +2008,12 @@ void main(){
             A.chordHue = (((chord.bass + key) % 12) + 12) % 12 / 12;
             const nextAt = time + T * 2 - from;                     // the next change: swell into it, freeze this one
             const nextTransportAt = (cycle + 2) * T;
-            swellInto(nextAt, upcoming(), nextTransportAt);
+            swellInto(nextAt, upcoming());
             freezeBefore(nextAt, nextTransportAt);
           }
 
           // a note or two falling on the exhale, not every time
-          if (cycle > 0 && Math.random() < 0.25) {                  // rarer now the arp is there
+          if (cycle > 0 && Math.random() < 0.25) {
             const ex = time + T * (IN + HOLD) + 0.3;
             const pick = () => jiHz(chord.notes[Math.floor(Math.random() * chord.notes.length)] + 12, chord.bass, VIBE.justIntonation, drift(ex) + skew() * 0.5);
             glass.triggerAttackRelease(pick(), 1.5, ex, 0.4 + Math.random() * 0.3);
@@ -1917,230 +2023,6 @@ void main(){
           cycle++;
         };
         transport.scheduleRepeat(time => onCycle(time), T, T);   // whole breaths from the next boundary on
-
-        /* --- arp: dynamic voice & speed arpeggiator walking through the chord ---
-         * Randomizes both voice (pluck, bell, glass, kalimba, harp, musicbox) and breath-locked speed
-         * (T/4..T/16) per session, then gently evolves every few chord changes. Uses lightweight one-shot
-         * native Web Audio voices so switching timbres takes 0 idle CPU and never clips releasing notes. */
-        const ARP_DIVS = [4, 6, 8, 12, 16]; // breath subdivisions: 3.5s (sparse) down to 0.875s (cascading)
-        const ARP_VOICES = ['pluck', 'bell', 'glass', 'kalimba', 'harp', 'musicbox'];
-        const ARP_PATTERNS = [
-          [0, 1, 2, 3, 4, 3, 2, 1],         // rise & fall
-          [0, 2, 1, 3, 2, 4, 3, 1],         // skipping figure
-          [0, 1, 2, 4, 3, 2, 1, 0],         // cresting arc
-          [4, 3, 2, 1, 0, 2, 1, 3],         // falling cascade
-          [0, 4, 2, 3, 1, 4, 2, 1],         // open pendulum
-        ];
-        const pickOther = (arr, cur) => {
-          const opts = cur == null ? arr : arr.filter(x => x !== cur);
-          return opts[Math.floor(Math.random() * opts.length)];
-        };
-        let arpDiv = pickOther(ARP_DIVS, null);
-        let arpStep = T / arpDiv;
-        let arpVoice = pickOther(ARP_VOICES, null);
-        let arpPatIdx = Math.floor(Math.random() * ARP_PATTERNS.length);
-        let arpChordsUntilShift = 2 + Math.floor(Math.random() * 3); // evolve voice/speed every 2–4 chords
-        const ARP_FROM = T * 2 + arpStep / 2;
-
-        const arpTone = mkFilter('lowpass', 4800);   // lets bells & glass sparkle, stays warm on tape
-        const arpOut = mkGain(0.65);                 // peaks ~5 dB under the pads: present, not leading
-        arpTone.connect(arpOut);
-        arpOut.connect(tapeIn);
-        sendTo(arpOut, 0.6, reverb);
-
-        // One-shot native voice synth: 6 distinct 90s-rompler / ambient timbres, zero idle nodes
-        function playArpNote(voice, freq, time, vel, fastScale) {
-          const g = raw.createGain();
-          const pan = raw.createStereoPanner();
-          pan.pan.value = (Math.random() - 0.5) * 0.7;
-          const baseAmp = 0.24 * vel;
-          const dScale = fastScale; // slightly crisper tails on fast T/16 cascades so notes stay articulate
-          const nodes = [g, pan];
-          const cleanup = endT => {
-            // attach onended to the longest-lived oscillator (nodes[2])
-            const primary = nodes[2];
-            primary.onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (_) {} } };
-            primary.stop(endT);
-          };
-
-          if (voice === 'pluck') {
-            // Soft 90s rompler pluck: triangle + quiet octave sine through snappy lowpass envelope
-            const o1 = raw.createOscillator(); o1.type = 'triangle'; o1.frequency.value = freq;
-            const o2 = raw.createOscillator(); o2.type = 'sine'; o2.frequency.value = freq * 2;
-            const o2g = mkGain(0.22);
-            const f = mkFilter('lowpass', 4200, 1.4);
-            const dur = 1.45 * dScale;
-            f.frequency.setValueAtTime(Math.min(6200, freq * 6), time);
-            f.frequency.exponentialRampToValueAtTime(Math.max(360, freq * 1.15), time + 0.32 * dScale);
-            g.gain.setValueAtTime(0.0001, time);
-            g.gain.linearRampToValueAtTime(baseAmp, time + 0.012);
-            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-            o1.connect(f); o2.connect(o2g); o2g.connect(f); f.connect(g); g.connect(pan); pan.connect(arpTone);
-            nodes.push(o1, o2, o2g, f);
-            o1.start(time); o2.start(time); o2.stop(time + dur + 0.03);
-            cleanup(time + dur + 0.04);
-          } else if (voice === 'bell') {
-            // Crystalline 90s DX7 / JV-1080 FM bell (pure 2.001 harmonicity)
-            const car = raw.createOscillator(); car.type = 'sine'; car.frequency.value = freq;
-            const mod = raw.createOscillator(); mod.type = 'sine'; mod.frequency.value = freq * 2.001;
-            const modG = raw.createGain();
-            const dur = 2.3 * dScale;
-            modG.gain.setValueAtTime(freq * 1.9, time);
-            modG.gain.exponentialRampToValueAtTime(Math.max(1, freq * 0.12), time + 0.55 * dScale);
-            g.gain.setValueAtTime(0.0001, time);
-            g.gain.linearRampToValueAtTime(baseAmp * 0.78, time + 0.01);
-            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-            mod.connect(modG); modG.connect(car.frequency); car.connect(g); g.connect(pan); pan.connect(arpTone);
-            nodes.push(car, mod, modG);
-            car.start(time); mod.start(time); mod.stop(time + dur + 0.03);
-            cleanup(time + dur + 0.04);
-          } else if (voice === 'glass') {
-            // Airy glass celesta: 3x harmonic shimmer transient decaying into a pure sine halo
-            const car = raw.createOscillator(); car.type = 'sine'; car.frequency.value = freq;
-            const mod = raw.createOscillator(); mod.type = 'sine'; mod.frequency.value = freq * 3.0;
-            const modG = raw.createGain();
-            const hp = mkFilter('highpass', 320);
-            const dur = 1.95 * dScale;
-            modG.gain.setValueAtTime(freq * 1.4, time);
-            modG.gain.exponentialRampToValueAtTime(Math.max(1, freq * 0.05), time + 0.24 * dScale);
-            g.gain.setValueAtTime(0.0001, time);
-            g.gain.linearRampToValueAtTime(baseAmp * 0.74, time + 0.018);
-            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-            mod.connect(modG); modG.connect(car.frequency); car.connect(hp); hp.connect(g); g.connect(pan); pan.connect(arpTone);
-            nodes.push(car, mod, modG, hp);
-            car.start(time); mod.start(time); mod.stop(time + dur + 0.03);
-            cleanup(time + dur + 0.04);
-          } else if (voice === 'kalimba') {
-            // Warm wooden thumb-piano: mellow sine body + brief woody 2.76x mallet transient
-            const body = raw.createOscillator(); body.type = 'sine'; body.frequency.value = freq;
-            const tine = raw.createOscillator(); tine.type = 'triangle'; tine.frequency.value = freq * 2.76;
-            const tineG = raw.createGain();
-            const lp = mkFilter('lowpass', 2100);
-            const dur = 0.82 * dScale;
-            tineG.gain.setValueAtTime(baseAmp * 0.55, time);
-            tineG.gain.exponentialRampToValueAtTime(0.0001, time + 0.055);
-            g.gain.setValueAtTime(0.0001, time);
-            g.gain.linearRampToValueAtTime(baseAmp * 1.05, time + 0.005);
-            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-            body.connect(lp); tine.connect(tineG); tineG.connect(lp); lp.connect(g); g.connect(pan); pan.connect(arpTone);
-            nodes.push(body, tine, tineG, lp);
-            body.start(time); tine.start(time); tine.stop(time + 0.07);
-            cleanup(time + dur + 0.04);
-          } else if (voice === 'harp') {
-            // Lush 90s rompler harp: softly detuned saw + triangle through a warm sweeping filter
-            const o1 = raw.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = freq * cts(-2);
-            const o2 = raw.createOscillator(); o2.type = 'triangle'; o2.frequency.value = freq * cts(2);
-            const f = mkFilter('lowpass', 3600, 1.6);
-            const dur = 2.0 * dScale;
-            f.frequency.setValueAtTime(Math.min(5400, freq * 5), time);
-            f.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 1.3), time + 0.65 * dScale);
-            g.gain.setValueAtTime(0.0001, time);
-            g.gain.linearRampToValueAtTime(baseAmp * 0.68, time + 0.022);
-            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-            o1.connect(f); o2.connect(f); f.connect(g); g.connect(pan); pan.connect(arpTone);
-            nodes.push(o1, o2, f);
-            o1.start(time); o2.start(time); o2.stop(time + dur + 0.03);
-            cleanup(time + dur + 0.04);
-          } else {
-            // musicbox: delicate high celeste sparkle
-            const fHi = freq < 950 ? freq * 2 : freq;
-            const o1 = raw.createOscillator(); o1.type = 'sine'; o1.frequency.value = fHi;
-            const o2 = raw.createOscillator(); o2.type = 'sine'; o2.frequency.value = fHi * 4;
-            const o2g = raw.createGain();
-            const dur = 1.6 * dScale;
-            o2g.gain.setValueAtTime(baseAmp * 0.16, time);
-            o2g.gain.exponentialRampToValueAtTime(0.0001, time + 0.14);
-            g.gain.setValueAtTime(0.0001, time);
-            g.gain.linearRampToValueAtTime(baseAmp * 0.62, time + 0.004);
-            g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-            o1.connect(g); o2.connect(o2g); o2g.connect(g); g.connect(pan); pan.connect(arpTone);
-            nodes.push(o1, o2, o2g);
-            o1.start(time); o2.start(time); o2.stop(time + 0.16);
-            cleanup(time + dur + 0.04);
-          }
-        }
-
-        // Arp delays adapt dynamically to arpDiv so echoes always bounce musically between notes
-        const echoDelayFor = div => (T / div) * (div <= 6 ? 0.75 : 1.5);
-        const ppDelayFor = div => (T / div) * (div <= 6 ? 0.375 : 0.75);
-        const arpEcho = new Tone.FeedbackDelay({ delayTime: echoDelayFor(arpDiv), maxDelay: 2.75, feedback: 0.3, wet: 1 });
-        const arpEchoOut = mkGain(0.3);
-        link(arpEcho, mkFilter('lowpass', 2800), arpEchoOut);
-        const arpEchoVerb = mkGain(1);
-        arpEchoVerb.connect(reverb);
-        const arpPP = new Tone.PingPongDelay({ delayTime: ppDelayFor(arpDiv), maxDelay: 1.45, feedback: 0.45, wet: 1 });
-        const arpPPWobble = raw.createOscillator();
-        arpPPWobble.type = 'sine'; arpPPWobble.frequency.value = 0.23;
-        const arpPPWobbleDepth = mkGain(0.004);
-        arpPPWobble.connect(arpPPWobbleDepth);
-        connectAny(arpPPWobbleDepth, arpPP.delayTime);
-        const arpPPMix = mkGain(0);
-        const arpPPLfo = new Tone.LFO({ frequency: 1 / (4 * T), min: 0, max: 0.75, phase: 270 });   // starts at 0
-        arpPPLfo.connect(arpPPMix.gain);
-        link(arpPP, mkFilter('highpass', 320), mkFilter('lowpass', 3000), arpPPMix);
-        const arpPPVerb = mkGain(0.5);
-        arpPPVerb.connect(reverb);
-        let arpReached = false, arpDelaysStarted = false, arpDelaysWired = false, arpDisconnectTimer = null;
-        const connectArpDelays = on => {
-          clearTimeout(arpDisconnectTimer);
-          if (on && !arpDelaysWired) {
-            if (!arpDelaysStarted) { arpPPWobble.start(); arpPPLfo.start(); arpDelaysStarted = true; }
-            connectAny(arpOut, arpEcho);
-            connectAny(arpOut, arpPP);
-            arpEchoOut.connect(tapeIn); arpEchoOut.connect(arpEchoVerb);
-            arpPPMix.connect(tapeIn); arpPPMix.connect(arpPPVerb);
-            arpDelaysWired = true;
-          } else if (!on && arpDelaysWired) {
-            arpDisconnectTimer = setTimeout(() => {
-              if (ctl.arp >= 0.001 || !arpDelaysWired) return;
-              try {
-                disconnectAny(arpOut, arpEcho); disconnectAny(arpOut, arpPP);
-                arpEchoOut.disconnect(tapeIn); arpEchoOut.disconnect(arpEchoVerb);
-                arpPPMix.disconnect(tapeIn); arpPPMix.disconnect(arpPPVerb);
-              } catch (_) {}
-              arpDelaysWired = false;
-            }, 3500);
-          }
-        };
-        transport.scheduleOnce(() => { arpReached = true; if (ctl.arp >= 0.001) connectArpDelays(true); }, ARP_FROM - 0.15);
-
-        // Gently shift arp voice, speed, and pattern every few chords to keep long listens evolving
-        const maybeShiftArp = () => {
-          if (--arpChordsUntilShift > 0) return;
-          arpChordsUntilShift = 2 + Math.floor(Math.random() * 3);
-          arpVoice = pickOther(ARP_VOICES, arpVoice);
-          if (Math.random() < 0.75) {
-            arpDiv = pickOther(ARP_DIVS, arpDiv);
-            arpStep = T / arpDiv;
-            arpEcho.delayTime.rampTo(echoDelayFor(arpDiv), 2.5);
-            arpPP.delayTime.rampTo(ppDelayFor(arpDiv), 2.5);
-          }
-          arpPatIdx = Math.floor(Math.random() * ARP_PATTERNS.length);
-        };
-
-        let arpN = 0;
-        const scheduleArpStep = at => {
-          transport.scheduleOnce(time => {
-            const n = arpN++;
-            if (ctl.arp >= 0.001) {
-              const bar = Math.floor(n / 8);
-              const restProb = arpDiv >= 12 ? 0.24 : arpDiv <= 6 ? 0.10 : 0.18;
-              if (n % 8 === 0 || Math.random() >= restProb) {
-                const notes = [...chord.notes].sort((a, b) => a - b);
-                const pat = ARP_PATTERNS[(arpPatIdx + (bar % 2)) % ARP_PATTERNS.length];
-                const idx = pat[n % 8] % notes.length;
-                const br = breath(at);
-                const vel = 0.35 + 0.45 * br;
-                const freq = jiHz(notes[idx] + 24, chord.bass, VIBE.justIntonation * 0.5, drift(time) + (Math.random() - 0.5) * 2.5);
-                const fastScale = arpDiv >= 16 ? 0.68 : arpDiv >= 12 ? 0.85 : 1.0;
-                playArpNote(arpVoice, freq, time + Math.random() * 0.035, vel, fastScale);
-                A.notePulse = at;
-              }
-            }
-            scheduleArpStep(at + arpStep);
-          }, at);
-        };
-        scheduleArpStep(ARP_FROM);
 
         /* --- a distant melody: every minute or two, a lone 3–5 note phrase drifts past in the reverb --- */
         const mel = new Tone.Synth({
@@ -2492,7 +2374,7 @@ void main(){
         master.volume.setValueAtTime(-60, startAt);
         master.volume.linearRampToValueAtTime(-2, startAt + 8);
 
-        /* --- controls: four stages in the order of a Chroma Console, plus the arp ---
+        /* --- controls: four stages in the order of a Chroma Console ---
          * Each takes 0..1 and ramps the nodes it owns, so moving a slider never clicks. */
         const STAGES = {
           character(c) {                                         // gentle tape warmth, bloom and glue
@@ -2506,23 +2388,19 @@ void main(){
             ramp(flutter.gain, 0.000015 + 0.00008 * m, 1.2);
             ramp(wow2.gain, 0.55 * (0.00025 + 0.0042 * m), 1.2);
             ramp(flutter2.gain, 0.55 * (0.000015 + 0.00008 * m), 1.2);
-            chorus.depth = 0.2 + 0.55 * m;
+            chorus.setDepth(0.2 + 0.55 * m);
             ramp(echoWarble.gain, 0.0003 + 0.004 * m, 1.2);
           },
           diffusion(d) {                                         // reverb, echoes, shimmer
             ramp(verbReturn.gain, 0.18 + 0.72 * d, 0.8);
             ramp(echoOut.gain, 0.25 + 1.05 * d, 0.8);
-            echo.feedback.rampTo(0.15 + 0.4 * d, 0.8);
+            echo.setFeedback(0.15 + 0.4 * d, 0.8);
             ramp(shimmerIn.gain, 0.06 + 0.24 * d, 0.8);
           },
           texture(x) {                                           // top end, subtle hiss, crackle, dropouts
-            fadeLP.frequency.rampTo(8000 * Math.pow(2200 / 8000, x), 0.6);
+            expRamp(fadeLP.frequency, 8000 * Math.pow(2200 / 8000, x), 0.6);
             hiss.volume.rampTo(-62 + 16 * x, 0.6);
             ramp(crackle.gain, 0.08 + 0.55 * x, 0.6);
-          },
-          arp(a) {
-            ramp(arpOut.gain, 1.15 * a);
-            if (arpReached) connectArpDelays(a >= 0.001);
           },
         };
         A.set = (name, v) => { ctl[name] = v; STAGES[name]?.(v); };
@@ -2641,14 +2519,19 @@ void main(){
         // faded tape sound, and above 12 kHz the output measured 66 dB down — nothing audible lives
         // there. Half the sample rate is about a third of the CPU, which is what stops phones crackling.
         // Browsers that won't run a context at 24 kHz get the default rate.
+        // Except Firefox: it renders a 24 kHz context cleanly but breaks up (clicks and pops, worst at chord
+        // changes) converting it to the device's rate live. At the device's own rate it plays clean even doing
+        // twice the work, so Firefox gets that. (Found by ear on Firefox/macOS; an offline render of the same
+        // graph is clean, so it isn't anything in the sound.)
         // It has to be Tone's own AudioContext class (borrowed from the context Tone makes on load): Tone has
         // no sampleRate option, and handed the browser's native AudioContext it fails to build in Firefox.
         // That first context is then closed, or it would keep running, silent, beside the real one.
+        const isFirefox = /\bFirefox\//.test(navigator.userAgent);
         const firstCtx = Tone.getContext();
         let rawCtx = null;
         try {
           const ToneAudioContext = firstCtx.rawContext.constructor;
-          rawCtx = new ToneAudioContext({ latencyHint: 'playback', sampleRate: 24000 });
+          rawCtx = new ToneAudioContext(isFirefox ? { latencyHint: 'playback' } : { latencyHint: 'playback', sampleRate: 24000 });
         } catch (_) { rawCtx = null; }
         Tone.setContext(new Tone.Context(rawCtx ? { context: rawCtx, lookAhead: 0.2 } : { latencyHint: 'playback', lookAhead: 0.2 }));
         firstCtx.rawContext.close().catch(() => {});
@@ -2721,7 +2604,6 @@ void main(){
         ['movement', 'Movement'],     // wow, flutter, chorus
         ['diffusion', 'Diffusion'],   // reverb, echoes, shimmer
         ['texture', 'Texture'],       // faded top, hiss, crackle, dropouts
-        ['arp', 'Arp'],
       ];
       for (const [key, label] of SOUND_CONTROLS) {
         dockBody.insertBefore(vcrSlider({
@@ -2832,7 +2714,7 @@ void main(){
         let frames = 0, slowFrames = 0, last = t0, sceneTime = 0;
         let rafId = 0, aboutOpaque = false, wasIdle = false;
         let lastSceneSource = -1, lastSceneBreath = -1, lastSceneLive = -1, smoothHue = VIBE.hueBias;
-        const TUNE_UNIFORMS = ['warp', 'wave', 'flow', 'smear', 'split', 'chroma', 'snow']
+        const TUNE_UNIFORMS = ['warp', 'wave', 'flow', 'smear', 'split', 'chroma']
           .map(k => [k, UP['u' + k[0].toUpperCase() + k.slice(1)]]);
         const motion = reduceMotion ? 0.25 : 1;
         const OSD_FOR = 4;
